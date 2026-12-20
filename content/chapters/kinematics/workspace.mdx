@@ -1,0 +1,212 @@
+## The reachable *region*
+
+Not every point is within reach. Take a two-link arm with a 1 m upper arm and a 0.6 m forearm, whose joints can both turn all the way round.
+
+<Predict
+  question="Upper arm 1 m, forearm 0.6 m. What's the closest the hand can get to the shoulder?"
+  min={0}
+  max={1.6}
+  step={0.05}
+  unit=" m"
+  answer={0.4}
+  tolerance={0.03}
+  explain="Fold the elbow right back (θ₂ = 180°) and the forearm lies along the upper arm, pointing home: 1 − 0.6 = 0.4 m. The hand can never get closer than that."
+/>
+
+The set of every point the hand can reach is the arm's **workspace**. One way to find it: try lots of random joint angles and mark where the hand lands each time. Trying random examples like this is called **sampling**.
+
+<WorkspacePainter />
+
+Each dot on the left is one random setting of the two joints. Each dot on the right is where that setting puts the hand. Drag the orange dot on the left to see one setting as an arm. With 2000 samples the shape is plain: a ring, or **annulus**, from 0.4 m to 1.6 m around the shoulder.
+
+---
+
+## Why a *ring*?
+
+Stretch the arm out straight (θ₂ = 0) and the hand is L₁ + L₂ = 1.6 m from the shoulder. Fold it right back (θ₂ = 180°) and it's |L₁ − L₂| = 0.4 m away. Every elbow angle in between gives a distance in between.
+
+The shoulder doesn't change that distance at all: it swings the whole arm round. So **the elbow sets how far, and the shoulder sets which way**. Sweep the shoulder all the way round at every distance from 0.4 m to 1.6 m and you fill the ring.
+
+<UnderTheHood title="The distance, from the law of cosines">
+The shoulder, elbow and hand make a triangle with sides L₁, L₂ and r, the hand's distance from the shoulder. The angle inside the triangle at the elbow is 180° − θ₂, so the law of cosines gives
+
+$$
+r^2 = L_1^2 + L_2^2 + 2L_1L_2\cos\theta_2
+$$
+
+θ₁ isn't in it. At θ₂ = 0 this is (L₁ + L₂)², and at θ₂ = 180° it's (L₁ − L₂)². If the two links are the same length, the inner radius is zero and the hand can reach its own shoulder.
+</UnderTheHood>
+
+Now write the test a robot runs before it tries to reach anything.
+
+```python exercise title="can_reach(x, y, l1, l2)" hint="Find the distance r = math.hypot(x, y). The point is reachable if abs(l1 - l2) <= r <= l1 + l2."
+import math
+
+def can_reach(x, y, l1, l2):
+    # True if a two-link arm with its shoulder at (0, 0) can put its hand at (x, y)
+    ...
+```
+
+```python tests
+assert can_reach(1.0, 0.5, 1.0, 0.6), "(1.0, 0.5) is 1.12 m away: inside the ring"
+assert not can_reach(1.5, 1.0, 1.0, 0.6), "(1.5, 1.0) is 1.80 m away: further than 1.6 m"
+assert not can_reach(0.2, 0.1, 1.0, 0.6), "(0.2, 0.1) is 0.22 m away: inside the hole, closer than 0.4 m"
+assert can_reach(1.6, 0.0, 1.0, 0.6), "exactly at full stretch still counts as reachable"
+assert can_reach(0.0, 0.0, 0.7, 0.7), "with equal links the hand can reach the shoulder itself"
+```
+
+```python solution
+import math
+
+def can_reach(x, y, l1, l2):
+    r = math.hypot(x, y)
+    return abs(l1 - l2) <= r <= l1 + l2
+```
+
+---
+
+## Joint *limits*
+
+Real joints can't spin all the way round. Cables wrap up, motors hit end stops, and a link can crash into the one before it. So every joint has **joint limits**: the smallest and largest value it may take.
+
+Limits carve pieces out of the workspace. Here the shoulder can turn 90° either side of straight up, so the upper arm never points below its base (the forearm still can). Now tighten the elbow's limits and watch the ring.
+
+<WorkspacePainter shoulder={90} />
+
+In the left panel the limits are walls: the joints can only take settings inside the clear rectangle. Every dot inside it lands somewhere in the workspace on the right.
+
+<Quiz
+  question="The elbow can only bend ±90°. Which part of the ring does the arm lose?"
+  options={["The outer edge: it can't stretch out fully", "The inner part, close to the shoulder", "The left half", "Nothing: the shoulder makes up for it"]}
+  answer={1}
+  feedback={["θ₂ = 0 (straight) is still allowed, so the arm can still stretch out fully.", null, "The elbow sets the distance, not the direction. Limiting it removes distances, all the way round.", "The shoulder only changes the direction. It can't bring the hand closer."]}
+  explain="Without a full fold, the hand can't come back towards the shoulder. At ±90° the closest it gets is √(1² + 0.6²) ≈ 1.17 m, so everything nearer than that is lost."
+/>
+
+<DeepDive title="Why do the dots bunch up at the edges?">
+The samples are spread evenly in joint angles, but not in the workspace. The area the hand sweeps for a small change of both joints is
+
+$$
+dA = L_1 L_2\,|\sin\theta_2|\;d\theta_1\,d\theta_2
+$$
+
+Near θ₂ = 0 or 180°, that's almost zero: wiggling the elbow barely changes the hand's distance, so many samples land on top of each other. With 200,000 samples and no limits, the outer band from 1.5 m to 1.6 m gets 23% of the dots but is only 13% of the ring's area; the inner band from 0.4 m to 0.5 m gets 12% of the dots for 4% of the area. Those edges are exactly the awkward poses of the next two steps. If you need evenly spread hand positions, sample the workspace directly and keep the points that pass `can_reach`.
+</DeepDive>
+
+---
+
+## Two ways to *get there*
+
+Most points in the ring can be reached two ways: with the **elbow up** or the **elbow down**. The two poses are mirror images across the line from the shoulder to the target.
+
+<TwoWays />
+
+Drag the target round. Inside the ring there are two answers. On the outer edge the two merge into one: fully stretched. On the inner edge the only answer is fully folded. Outside the ring there are none at all. (Working out these poses from the target is inverse kinematics, the next chapter.)
+
+<Quiz
+  question="A target is inside the ring. Reaching it elbow up needs the elbow at −130°; elbow down needs +130°. The elbow is limited to ±120°. How many ways can the arm reach the target now?"
+  options={["2", "1", "0"]}
+  answer={2}
+  feedback={["Both poses need an elbow angle outside ±120°.", "Check both: −130° and +130° are both outside the limit.", null]}
+  explain="Both poses need 130° of bend, and the limit is 120°. The target is inside the ring, but out of reach for this arm. Limits can remove one answer, or both."
+/>
+
+---
+
+## Stuck *straight*
+
+The edges of the ring hide something odd. Drag the hand out until the arm is fully stretched.
+
+<TwoWays nudge />
+
+The yellow arrows show where the hand moves if you turn each joint a little. Usually they point in different directions, and by mixing the two joints the hand can move any way you like. Fully stretched, both arrows point the same way, sideways. No mix of joint moves can push the hand straight out or pull it straight in at that moment. Fully folded, the arrows point exactly opposite ways: still only one line.
+
+A pose where the arm loses a direction of motion like this is a **singular pose**, or a **singularity**.
+
+<KeyIdea>
+At a *singular* pose the joints can't move the hand in every direction.
+</KeyIdea>
+
+<DeepDive title="The Jacobian, and why controllers avoid singularities">
+Each yellow arrow is the hand's velocity per unit of joint speed. Put them side by side as columns and you have the arm's **Jacobian**:
+
+$$
+J = \begin{bmatrix} -L_1\sin\theta_1 - L_2\sin(\theta_1+\theta_2) & -L_2\sin(\theta_1+\theta_2) \\ L_1\cos\theta_1 + L_2\cos(\theta_1+\theta_2) & L_2\cos(\theta_1+\theta_2) \end{bmatrix}
+$$
+
+Hand velocity = J × joint velocities. Its determinant works out to $L_1L_2\sin\theta_2$, which is zero exactly when θ₂ = 0° or 180°: the two columns are parallel. Near those poses, moving the hand in the lost direction needs enormous joint speeds, so real controllers keep away from them. You'll build and use the Jacobian in Inverse kinematics.
+</DeepDive>
+
+---
+
+## Paint it with *NumPy*
+
+To sample thousands of poses at once, give your FK arrays instead of single numbers. NumPy's `np.cos` and `np.sin` work on a whole array in one go, so the same formula computes every hand position at once.
+
+```python exercise title="hand_positions(theta1, theta2, l1, l2)" hint="Same formula as fk, with np.cos and np.sin instead of math.cos and math.sin. Return the two arrays (x, y)."
+import numpy as np
+
+def hand_positions(theta1, theta2, l1, l2):
+    # theta1, theta2: NumPy arrays of joint angles in radians, the same length
+    # return two arrays (x, y): the hand position for every pair
+    ...
+```
+
+```python tests
+import numpy as np
+x, y = hand_positions(np.array([0.0, np.pi / 2]), np.array([0.0, -np.pi / 2]), 1.0, 0.6)
+assert np.allclose(x, [1.6, 0.6]) and np.allclose(y, [0.0, 1.0]), "expected the hands at (1.6, 0) and (0.6, 1.0)"
+t = np.linspace(-3, 3, 7)
+x, y = hand_positions(t, t, 1.0, 0.6)
+assert len(x) == 7 and len(y) == 7, "return one x and one y for every pair of angles"
+r = np.hypot(x, y)
+assert np.all(r <= 1.6 + 1e-9) and np.all(r >= 0.4 - 1e-9), "every hand position should lie in the ring between 0.4 m and 1.6 m"
+```
+
+```python solution
+import numpy as np
+
+def hand_positions(theta1, theta2, l1, l2):
+    x = l1 * np.cos(theta1) + l2 * np.cos(theta1 + theta2)
+    y = l1 * np.sin(theta1) + l2 * np.sin(theta1 + theta2)
+    return x, y
+```
+
+Now run this to sample and plot with your function, with and without limits. Then change the limits in the list and run it again.
+
+```python run title="Workspace with and without limits"
+import numpy as np
+import matplotlib.pyplot as plt
+
+rng = np.random.default_rng(0)
+n = 4000
+cases = [(180, 180, "no limits"), (90, 90, "shoulder ±90° from up, elbow ±90°")]
+
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.5))
+for ax, (lim1, lim2, title) in zip(axes, cases):
+    t1 = np.radians(90 + rng.uniform(-lim1, lim1, n))
+    t2 = np.radians(rng.uniform(-lim2, lim2, n))
+    x, y = hand_positions(t1, t2, 1.0, 0.6)
+    ax.scatter(x, y, s=2, alpha=0.5)
+    ax.set_title(title)
+    ax.set_aspect("equal")
+    ax.set_xlim(-1.8, 1.8)
+    ax.set_ylim(-1.8, 1.8)
+plt.show()
+```
+
+---
+
+## The *recap*
+
+<Recap>
+
+- The **workspace** is every point the hand can reach. For two links it's a ring from |L₁ − L₂| to L₁ + L₂.
+- The elbow sets how far away the hand is; the shoulder sets which way.
+- **Joint limits** cut pieces out of the workspace.
+- Most points can be reached two ways, **elbow up** and **elbow down**. Points on the edges can be reached only one way.
+- Fully stretched and fully folded poses are **singular**: the hand can't move in every direction.
+
+</Recap>
+
+Next: robots that roll instead of reach, where two wheel speeds become a curve on the floor.

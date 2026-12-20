@@ -1,0 +1,191 @@
+## Bones and *hinges*
+
+Bend your elbow. Your upper arm doesn't change shape, and neither does your forearm. All the movement happens at the joint between them.
+
+Robot arms are built the same way. The rigid parts are called **links**. The places where two links move relative to each other are **joints**. Each joint has a motor to drive it and a sensor (usually an encoder) to measure how far it has moved.
+
+One end of the chain is bolted down: that's the **base**. The other end carries a gripper, a welding torch, a suction cup or a camera. Whatever the tool is, it's called the **end effector**, or the **hand** for short.
+
+This chapter is about **kinematics**: the geometry of how a robot moves. If the joints are at these angles, where is the hand? Kinematics ignores forces and masses. It's only about positions, angles and speeds.
+
+<Analogy title="A desk lamp">
+An adjustable desk lamp is a robot arm without motors. The weighted base sits on the desk, the metal arms are links, the hinges are joints, and the lamp head is the end effector. You pose it by hand. A robot arm poses the same kind of chain with motors.
+</Analogy>
+
+---
+
+## Turn or *slide*
+
+Almost every robot joint is one of two kinds:
+
+- A **revolute** joint turns, like a door hinge or your elbow. Its value is an angle.
+- A **prismatic** joint slides in a straight line, like a drawer or a telescope. Its value is a distance.
+
+The arm below has three joints. Switch each one between revolute and prismatic, and drag the links to move them.
+
+<JointChain />
+
+A revolute joint swings everything after it round in a circle. A prismatic joint pushes everything after it along a line. A joint's value, its angle or its distance, is called its **joint variable**.
+
+<Quiz
+  question="A forklift raises its forks straight up the mast. What kind of joint is that?"
+  options={["Revolute", "Prismatic", "Not a joint: the forks and mast are one link"]}
+  answer={1}
+  feedback={["Nothing turns. The forks move in a straight line.", null, "The forks move relative to the mast, so there must be a joint between them."]}
+  explain="The forks slide along the mast in a straight line, so it's a prismatic joint. Its joint variable is the height of the forks, in metres."
+/>
+
+---
+
+## Counting *freedom*
+
+How many numbers do you need to say exactly how the arm is posed? One for every joint that can move. That count is the robot's **degrees of freedom**, or **DOF**.
+
+Here's the same arm. Set a joint to **Fixed**: it's welded solid, so it's really part of one longer, bent link. Watch the degrees of freedom drop by one. Fix all three and the arm becomes a statue with zero DOF.
+
+<JointChain />
+
+The list of every joint value, such as (62°, 0.18 m, −52°) at the start, is the arm's **configuration**. Change any number in the list and the arm is posed differently.
+
+The joints must be **independent** to count. Some grippers have two fingers driven by one motor through gears, so the fingers always move together.
+
+<Quiz
+  question="A gripper has two fingers. One motor drives both through gears, so they always open and close together. How many degrees of freedom does the gripper have?"
+  options={["0", "1", "2"]}
+  answer={1}
+  feedback={["It can open and close, so something moves.", null, "Two fingers move, but one number (how far open it is) describes them both."]}
+  explain="One number describes the whole gripper: how far open it is. The second finger isn't independent, so it adds no freedom."
+/>
+
+<UnderTheHood title="Joint space">
+Robot software stores a configuration as a vector, usually called **q**, with one entry per joint: the arm above starts at `q = [1.08, 0.18, -0.91]` (radians for revolute joints, metres for prismatic ones). The set of every possible q is the robot's **joint space**, also called its **configuration space**. An arm with n joints has an n-dimensional joint space, and each point in it is one pose of the whole arm. Motion planners for arms often search in joint space rather than in the room, because there a pose is a single point.
+</UnderTheHood>
+
+---
+
+## How many is *enough*?
+
+To pick something up, the gripper has to get to the right place *and* point the right way. On a flat table top, a gripper's pose is three numbers: its x, its y and the angle it points at. So a flat (**planar**) arm needs three joints to put its gripper on a spot and choose its angle there.
+
+Try it. The gripper has to arrive at the blue outline, pointing straight down at the part.
+
+<PoseMatch />
+
+With two joints you can put the gripper on the dot, but it arrives at whatever angle the arm happens to give: about 69° or −32° here, never −90°. Switch to three joints. The wrist lets you choose the angle and the position separately.
+
+<Predict
+  question="Now think in 3D. How many numbers does it take to say where a gripper is AND which way it points? (That's how many joints an arm needs to reach any pose.)"
+  min={1}
+  max={10}
+  step={1}
+  answer={6}
+  tolerance={0}
+  explain="Six. Three for position (x, y, z) and three for orientation (often called roll, pitch and yaw). That's why most industrial robot arms have six joints."
+/>
+
+<DeepDive title="Why six, exactly?">
+A rigid body in 3D has six degrees of freedom: three translations and three rotations. The set of all its poses (called SE(3)) is six-dimensional. An arm maps its joint space onto poses of its hand, so to cover a six-dimensional set of hand poses it needs at least six joints.
+
+With exactly six, a reachable pose has a finite number of solutions: up to 16 for a general six-joint arm, and up to 8 for the common industrial layout whose last three axes cross at one point (a **spherical wrist**). That layout is popular partly because it's easy to solve: the first three joints place the wrist, the last three orient the tool. With fewer than six joints, most poses are out of reach. With more, there are infinitely many ways to reach each pose.
+
+The same counting extends to closed mechanisms, where links form loops. **Grübler's formula** counts DOF from the number of links and joints, and engineers use it to check designs like the parallel arms of a delta robot.
+</DeepDive>
+
+---
+
+## Your arm has *seven*
+
+Count your own. Your shoulder swings your arm forwards and back, out to the side, and twists it: three. Your elbow bends: one. Your forearm twists, and your wrist tilts up and down and side to side: three more. That's about seven, one more than the six you need.
+
+<Callout kind="try">
+Put your palm flat on a table and keep it completely still. Now move your elbow. It swings in an arc while your hand stays put. That's the seventh degree of freedom.
+</Callout>
+
+An arm with more joints than its task needs is **redundant**. The spare freedom lets it reach round obstacles, avoid awkward poses and keep its elbow out of the way. Some robot arms copy this on purpose and have seven joints. You'll put a whole arm to work, from smooth motions to grasping, in the Manipulators chapter.
+
+<Quiz
+  question="A SCARA arm, common in electronics factories, has a shoulder and an elbow that turn, a shaft that slides up and down, and a tool that spins. How many degrees of freedom does it have?"
+  options={["2", "3", "4", "6"]}
+  answer={2}
+  feedback={["Count every joint that moves on its own, not only the ones that turn.", "Don't forget the spinning tool.", null, "It has fewer than six. It can't tilt its tool, for example."]}
+  explain="Four independent joints: three revolute and one prismatic. It can't tilt its tool, but for placing parts on a flat circuit board it doesn't need to."
+/>
+
+---
+
+## Robots *in code*
+
+Robot software describes an arm as a list of links and the joints between them. The standard format in ROS (the Robot Operating System) is **URDF**, and every joint in it has a type: `revolute`, `prismatic`, `continuous` (a revolute joint with no limits, like a wheel axle) or `fixed` (a rigid connection, like a camera bolted to the wrist).
+
+```python run title="An arm, joint by joint"
+arm = [
+    {"name": "shoulder",      "type": "revolute"},
+    {"name": "elbow",         "type": "revolute"},
+    {"name": "wrist",         "type": "revolute"},
+    {"name": "camera_mount",  "type": "fixed"},
+    {"name": "gripper_slide", "type": "prismatic"},
+]
+
+for joint in arm:
+    print(f"{joint['name']:<14} {joint['type']}")
+print(len(arm), "joints in the file")
+```
+
+Five joints in the file, but not five degrees of freedom. Write the function that counts them.
+
+```python exercise title="count_dof(joints)" hint="Loop over the joints and count the ones whose \"type\" isn't \"fixed\"."
+def count_dof(joints):
+    # joints is a list of dicts, each with a "type"
+    # return how many of them can move
+    ...
+```
+
+```python tests
+_arm = [
+    {"name": "shoulder", "type": "revolute"},
+    {"name": "elbow", "type": "revolute"},
+    {"name": "wrist", "type": "revolute"},
+    {"name": "camera_mount", "type": "fixed"},
+    {"name": "gripper_slide", "type": "prismatic"},
+]
+assert count_dof(_arm) == 4, "the arm above has 3 revolute joints and 1 prismatic one: 4 DOF"
+assert count_dof([]) == 0, "no joints, no freedom"
+assert count_dof([{"name": "a", "type": "fixed"}, {"name": "b", "type": "fixed"}]) == 0, "fixed joints can't move, so they don't count"
+assert count_dof([{"name": "left_wheel", "type": "continuous"}, {"name": "right_wheel", "type": "continuous"}]) == 2, "continuous joints (like wheels) turn, so each one counts"
+```
+
+```python solution
+def count_dof(joints):
+    return sum(1 for joint in joints if joint["type"] != "fixed")
+```
+
+<UnderTheHood title="What a URDF joint looks like">
+A URDF file is XML. Here's one joint:
+
+```xml
+<joint name="elbow" type="revolute">
+  <parent link="upper_arm"/>
+  <child link="forearm"/>
+  <origin xyz="0.4 0 0" rpy="0 0 0"/>
+  <axis xyz="0 0 1"/>
+  <limit lower="-2.6" upper="2.6" effort="30" velocity="2.0"/>
+</joint>
+```
+
+It names the two links it connects, where it sits on the parent (`origin`: 0.4 m along the upper arm, a transform like the ones in [Frames & transforms](/learn/frames/transforms)), the axis it turns about, and its limits in radians. That's everything you need to work out where the hand is, which is the next lesson.
+</UnderTheHood>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A robot body is rigid **links** joined by **joints**. The **base** is fixed; the far end carries the **end effector**.
+- **Revolute** joints turn (their value is an angle); **prismatic** joints slide (their value is a distance).
+- The **degrees of freedom** are the independent joint values. The list of them is the **configuration**.
+- A pose takes 3 numbers in a plane and 6 in 3D, so industrial arms usually have six joints. An arm with more is **redundant**.
+
+</Recap>
+
+Next: given the joint angles, work out exactly where the hand is.

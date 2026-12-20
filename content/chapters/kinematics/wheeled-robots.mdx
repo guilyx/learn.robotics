@@ -1,0 +1,225 @@
+## Two wheels and a *caster*
+
+Most robots that roll round buildings don't steer like a car. A robot vacuum, a TurtleBot or a warehouse robot has two driven wheels on one axle, each with its own motor, plus a free-spinning **caster** wheel to keep it level. That layout is called **differential drive**, and it's the most common base for mobile robots.
+
+There's no steering. To turn, the robot drives its two wheels at different speeds. Its kinematics answers one question: given the two wheel speeds, how does the robot move?
+
+<DiffDrive />
+
+Try the presets. Equal speeds drive straight. Opposite speeds spin the robot on the spot. Anything else drives it round a circle.
+
+<Analogy title="A wheelchair">
+Push both wheels of a wheelchair equally and it rolls straight. Push one harder and it curves towards the slower side. Push them in opposite directions and it spins in place. Tanks and diggers steer their tracks the same way.
+</Analogy>
+
+---
+
+## Speed is the *average*
+
+Call the wheel speeds **vL** and **vR** (how fast each wheel's rim moves over the floor, in m/s) and the distance between the wheels **b**.
+
+The robot's centre is halfway between the wheels, so its forward speed is the average of the two:
+
+$$
+v = \frac{v_R + v_L}{2}
+$$
+
+It turns because one side moves faster than the other. The difference, spread across the axle, is its turn rate:
+
+$$
+\omega = \frac{v_R - v_L}{b}
+$$
+
+In words: average the wheels to get the speed; subtract them and divide by the axle width to get the turn rate. A faster right wheel turns the robot left, counter-clockwise, which counts as a positive ω.
+
+<Predict
+  question="The wheels are 0.4 m apart. The left wheel moves at 0.3 m/s and the right at 0.5 m/s. How fast does the robot turn?"
+  min={0}
+  max={2}
+  step={0.05}
+  unit=" rad/s"
+  answer={0.5}
+  tolerance={0.02}
+  explain="ω = (0.5 − 0.3) / 0.4 = 0.5 rad/s, counter-clockwise. Its forward speed is (0.5 + 0.3) / 2 = 0.4 m/s."
+/>
+
+<UnderTheHood title="Where the turn rate comes from">
+In a short time dt the right wheel rolls vR·dt and the left wheel vL·dt, so the right side gets (vR − vL)·dt further ahead. That difference, across an axle b long, turns the axle through an angle of (vR − vL)·dt / b radians: an arc length divided by a radius. Divide by dt and you have ω. This assumes the wheels roll without slipping, which is never quite true. You'll see what slipping does in the project.
+</UnderTheHood>
+
+---
+
+## Turning *circles*
+
+With steady wheel speeds the robot drives round a circle. The centre of that circle is a point on the line of the axle called the **instantaneous centre of curvature**, or **ICC**. Its distance from the robot's centre is the turn radius:
+
+$$
+R = \frac{v}{\omega}
+$$
+
+Equal speeds make ω = 0, so R is infinite and the circle becomes a straight line. Opposite speeds make v = 0, so R = 0 and the robot spins about its own centre.
+
+<DiffDrive vl0={0.35} vr0={0.5} />
+
+The thin yellow lines show a neat fact: the tips of the two wheel-speed arrows line up with the ICC. Each wheel's speed is proportional to its distance from the ICC, like points on a spinning record.
+
+<Quiz
+  question="The left wheel is stopped and the right wheel drives forward. Where is the ICC?"
+  options={["At the robot's centre", "At the left wheel", "At the right wheel", "Infinitely far away"]}
+  answer={1}
+  feedback={["That's when the wheels turn in opposite directions at the same speed.", null, "The moving wheel can't be the centre: it's the one going round.", "That's when both wheels go at the same speed."]}
+  explain="A stopped wheel doesn't move, so the robot pivots round it. Check with the formula: R = v / ω = (vR / 2) / (vR / b) = b / 2, exactly where the left wheel is."
+/>
+
+---
+
+## The unicycle, *again*
+
+In [Sense, think, act](/learn/sense-think-act/time-steps) you simulated a robot with the **unicycle model**: give it a forward speed v and a turn rate ω, and step x, y and θ forward in time. A differential-drive robot is a unicycle once you've turned its wheel speeds into v and ω. The pair (v, ω) is often called a **twist**: a velocity that includes turning.
+
+So the step function from that lesson works unchanged. The only new part is the conversion.
+
+```python exercise title="wheel_speeds_to_twist(vl, vr, b)" hint="v is the average of vl and vr; omega is (vr - vl) / b. Return (v, omega)."
+def wheel_speeds_to_twist(vl, vr, b):
+    # wheel speeds in m/s, b = distance between the wheels in metres
+    # return (v, omega): forward speed in m/s, turn rate in rad/s
+    ...
+```
+
+```python tests
+v, omega = wheel_speeds_to_twist(0.3, 0.5, 0.4)
+assert abs(v - 0.4) < 1e-9, "v should be the average: (0.3 + 0.5) / 2 = 0.4 m/s"
+assert abs(omega - 0.5) < 1e-9, "omega should be (0.5 - 0.3) / 0.4 = 0.5 rad/s"
+v, omega = wheel_speeds_to_twist(0.2, 0.2, 0.3)
+assert abs(v - 0.2) < 1e-12 and abs(omega) < 1e-12, "equal speeds: straight ahead at 0.2 m/s, no turning"
+v, omega = wheel_speeds_to_twist(-0.1, 0.1, 0.25)
+assert abs(v) < 1e-12 and abs(omega - 0.8) < 1e-9, "opposite speeds: spin on the spot (v = 0) at 0.2 / 0.25 = 0.8 rad/s"
+```
+
+```python solution
+def wheel_speeds_to_twist(vl, vr, b):
+    v = (vr + vl) / 2
+    omega = (vr - vl) / b
+    return v, omega
+```
+
+<DeepDive title="What a differential drive can't do">
+A differential-drive robot can't slide sideways: its wheels would have to skid. A limit like that, on which way you can move right now but not on where you can end up, is called a **nonholonomic constraint**. The robot can still reach any pose (x, y, θ) on the floor, only not directly, the way you parallel-park a car with a few back-and-forth moves.
+
+At constant wheel speeds you can also step exactly instead of with Euler's straight lines, because the robot moves along an arc of radius R = v/ω:
+
+$$
+\begin{aligned}
+x &\leftarrow x + R\,(\sin(\theta + \omega\,dt) - \sin\theta) \\
+y &\leftarrow y - R\,(\cos(\theta + \omega\,dt) - \cos\theta) \\
+\theta &\leftarrow \theta + \omega\,dt
+\end{aligned}
+$$
+
+Cars steer differently, and omni or mecanum wheels can slide sideways on purpose. Those are in the Rolling robots chapter.
+</DeepDive>
+
+---
+
+## From plan to *wheels*
+
+A planner usually thinks in v and ω: "drive at 0.4 m/s, turning gently left". The motors need wheel speeds. So robots run the conversion backwards all the time.
+
+Each wheel sits b/2 from the centre. Turning at ω adds ω·b/2 to the outer wheel's speed and takes the same from the inner one:
+
+$$
+v_L = v - \omega\,\frac{b}{2}, \qquad v_R = v + \omega\,\frac{b}{2}
+$$
+
+```python exercise title="twist_to_wheel_speeds(v, omega, b)" hint="vl = v - omega * b / 2 and vr = v + omega * b / 2. Return (vl, vr)."
+def twist_to_wheel_speeds(v, omega, b):
+    # return (vl, vr): the wheel speeds in m/s that give this v and omega
+    ...
+```
+
+```python tests
+vl, vr = twist_to_wheel_speeds(0.4, 0.5, 0.4)
+assert abs(vl - 0.3) < 1e-9 and abs(vr - 0.5) < 1e-9, "v = 0.4, omega = 0.5, b = 0.4 should give vl = 0.3 and vr = 0.5"
+vl, vr = twist_to_wheel_speeds(0.0, 1.0, 0.3)
+assert abs(vl + 0.15) < 1e-9 and abs(vr - 0.15) < 1e-9, "spinning on the spot: the wheels go opposite ways at omega * b / 2 = 0.15 m/s"
+for v, w in [(0.3, -0.7), (0.1, 2.0), (-0.2, 0.4)]:
+    vl, vr = twist_to_wheel_speeds(v, w, 0.35)
+    assert abs((vl + vr) / 2 - v) < 1e-9 and abs((vr - vl) / 0.35 - w) < 1e-9, "converting back with the formulas above should give the same v and omega"
+```
+
+```python solution
+def twist_to_wheel_speeds(v, omega, b):
+    vl = v - omega * b / 2
+    vr = v + omega * b / 2
+    return vl, vr
+```
+
+Now drive a path using nothing but wheel speeds, stepped with the unicycle model from Sense, think, act. Four straights and four quarter-turns should bring the robot home.
+
+```python run autorun title="A rounded square, from wheel speeds"
+import math
+import matplotlib.pyplot as plt
+
+def step(x, y, theta, v, omega, dt):
+    return x + v * math.cos(theta) * dt, y + v * math.sin(theta) * dt, theta + omega * dt
+
+b, dt = 0.4, 0.01
+# (left wheel m/s, right wheel m/s, seconds): straight, then a quarter turn left, four times
+program = [(0.4, 0.4, 4.0), (0.2, 0.4, math.pi)] * 4
+
+x, y, theta = 0.0, 0.0, 0.0
+xs, ys = [x], [y]
+for vl, vr, seconds in program:
+    v, omega = (vr + vl) / 2, (vr - vl) / b   # wheel speeds to a twist
+    for _ in range(round(seconds / dt)):
+        x, y, theta = step(x, y, theta, v, omega, dt)
+        xs.append(x)
+        ys.append(y)
+
+print(f"ended at ({x:.3f}, {y:.3f}) m, facing {math.degrees(theta):.1f}°")
+plt.plot(xs, ys)
+plt.axis("equal")
+plt.title("Driving with wheel speeds")
+plt.show()
+```
+
+It ends about half a centimetre from the start. Each turn uses (0.2, 0.4) m/s: v = 0.3 m/s and ω = 0.5 rad/s, so a quarter turn takes π seconds on a 0.6 m radius.
+
+---
+
+## Small errors, *big curves*
+
+Wheels don't come out of the factory identical, and tyres wear. Suppose the robot believes both wheels are the same size but the right one is 1% smaller. It turns both wheels at the same rate, so it thinks it's driving straight.
+
+<Predict
+  question="The wheels are 0.4 m apart and the right one is 1% smaller than the robot thinks. After what it believes is 10 m straight ahead, how far is it from where it thinks it is?"
+  min={0}
+  max={3}
+  step={0.05}
+  unit=" m"
+  answer={1.25}
+  tolerance={0.2}
+  explain="About 1.25 m. Each metre, the right wheel falls 1 cm behind the left, which turns the robot by 0.01 / 0.4 = 0.025 rad, about 1.4°. After 10 m it faces 14° off course, and every metre it drove at a slant pushed it further sideways."
+/>
+
+<WheelSizeDrift />
+
+Drag the distance up. The heading error grows steadily with distance, and the position error grows faster: about 5 cm after 2 m, 31 cm after 5 m and 1.25 m after 10 m. Double the distance and the error roughly quadruples, because every metre after a heading error is driven in the wrong direction.
+
+Working out where you are by adding up wheel motion is called **odometry**, or **dead reckoning**. This drift is its weakness: it never stops growing. Correcting it needs measurements of the outside world, which is what the Localization chapter is about.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Differential drive**: two wheels on one axle, steered by driving them at different speeds.
+- v = (vR + vL) / 2 and ω = (vR − vL) / b. Equal speeds go straight; opposite speeds spin on the spot.
+- Otherwise the robot drives a circle around the **ICC**, at radius R = v / ω.
+- Turn wheel speeds into a twist (v, ω) and the **unicycle model** does the rest.
+- **Odometry** adds up wheel motion. It drifts, and heading errors make it drift fastest.
+
+</Recap>
+
+Next: the project. You'll turn a log of wheel-encoder ticks into a path, and measure how far it drifts.

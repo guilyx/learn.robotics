@@ -1,0 +1,381 @@
+## Project: Dead *reckoning*
+
+<Brief
+  goal="Turn a log of wheel-encoder ticks into the path a robot drove, then measure how fast that estimate drifts."
+  time="25 min"
+  skills={["Differential drive", "Odometry", "NumPy", "Measuring drift"]}
+>
+
+A warehouse robot drove a route through the aisles, about 38 m long, while its wheel encoders counted ticks every 0.1 s. A motion-capture system in the ceiling recorded where it really went. Your job is to rebuild the path from the ticks alone, the way the robot's own computer does, then hold it up against the truth.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import math
+import random
+import numpy as np
+
+DT = 0.1               # s between encoder readings
+WHEEL_RADIUS = 0.05    # m
+TICKS_PER_REV = 500    # encoder ticks per wheel revolution
+AXLE = 0.30            # m between the two wheels
+
+
+def _make_log(seed=8, worn=0.001, slip=0.01):
+    rnd = random.Random(seed)
+
+    def normal():
+        # Box-Muller from random(), the one stream Python promises never to change
+        u = 1.0 - rnd.random()
+        return math.sqrt(-2 * math.log(u)) * math.cos(2 * math.pi * rnd.random())
+
+    w = (math.pi / 2) / 3.0          # a quarter turn takes 3 s
+    vt = w * 0.6                     # on a 0.6 m radius
+    route = [(0.5, 0, 160), (vt, w, 30), (0.5, 0, 100), (vt, -w, 30), (0.5, 0, 160),
+             (vt, w, 30), (0.5, 0, 100), (vt, -w, 30), (0.5, 0, 160)]
+    v = np.array([s for s, _, n in route for _ in range(n)])
+    omega = np.array([o for _, o, n in route for _ in range(n)])
+    n = len(v)
+    # how far each wheel really rolls over the floor in each step
+    roll_l = (v - omega * AXLE / 2) * DT
+    roll_r = (v + omega * AXLE / 2) * DT
+    # the true path: exact arcs
+    path = np.zeros((n + 1, 3))
+    for k in range(n):
+        x, y, th = path[k]
+        d = (roll_l[k] + roll_r[k]) / 2
+        dth = (roll_r[k] - roll_l[k]) / AXLE
+        if abs(dth) < 1e-12:
+            path[k + 1] = (x + d * math.cos(th), y + d * math.sin(th), th)
+        else:
+            r = d / dth
+            path[k + 1] = (x + r * (math.sin(th + dth) - math.sin(th)),
+                           y - r * (math.cos(th + dth) - math.cos(th)), th + dth)
+    # what the wheels turn: the left tyre is slightly worn, and both slip a little
+    turn_l = roll_l * np.array([1 + worn + slip * normal() for _ in range(n)])
+    turn_r = roll_r * np.array([1 + slip * normal() for _ in range(n)])
+    tick = 2 * math.pi * WHEEL_RADIUS / TICKS_PER_REV
+    count_l = np.floor(np.concatenate([[0.0], np.cumsum(turn_l)]) / tick).astype(int)
+    count_r = np.floor(np.concatenate([[0.0], np.cumsum(turn_r)]) / tick).astype(int)
+    # the gyro's heading: about 0.1 degrees of noise, drifting 0.003 degrees a second
+    t = np.arange(n + 1) * DT
+    gyro = path[:, 2] + np.radians(0.003 * t + 0.1 * np.array([normal() for _ in range(n + 1)]))
+    gyro[0] = 0.0
+    return np.diff(count_l), np.diff(count_r), path, gyro
+
+
+ticks_left, ticks_right, true_path, gyro_heading = _make_log()
+```
+
+---
+
+<Milestone n={1} title="Ticks to metres" />
+
+An **encoder** on each wheel counts **ticks** as the wheel turns: 500 ticks per full turn on this robot. The log has two arrays, `ticks_left` and `ticks_right`, with how many ticks each wheel counted in each 0.1 s step. Have a look.
+
+```python run title="The encoder log"
+print("steps in the log:", len(ticks_left), f"({len(ticks_left) * DT:.0f} s)")
+print("first steps, left: ", ticks_left[:5])
+print("first steps, right:", ticks_right[:5])
+print("during the first turn, left: ", ticks_left[160:165])
+print("during the first turn, right:", ticks_right[160:165])
+```
+
+On the straight, both wheels count about 80 ticks a step. In the first left turn, the right (outer) wheel counts about 63 and the left about 38.
+
+One full turn of a wheel rolls it one circumference, 2πr, along the floor. So one tick is 2πr / 500 metres, about 0.63 mm here.
+
+```python exercise title="ticks_to_distance(ticks)" hint="Divide by TICKS_PER_REV to get revolutions, then multiply by the circumference 2 * math.pi * WHEEL_RADIUS."
+def ticks_to_distance(ticks):
+    # return how far the wheel's rim rolled, in metres
+    # use TICKS_PER_REV and WHEEL_RADIUS
+    ...
+```
+
+```python tests
+import math
+assert abs(ticks_to_distance(500) - 2 * math.pi * 0.05) < 1e-12, "500 ticks is one full turn: one circumference, about 0.314 m"
+assert ticks_to_distance(0) == 0, "no ticks, no distance"
+assert abs(ticks_to_distance(80) - 0.050265) < 1e-6, "80 ticks should be about 0.0503 m (5 cm)"
+assert abs(ticks_to_distance(-250) + math.pi * 0.05) < 1e-12, "turning backwards gives negative ticks and a negative distance"
+```
+
+```python solution
+def ticks_to_distance(ticks):
+    return ticks / TICKS_PER_REV * 2 * math.pi * WHEEL_RADIUS
+```
+
+---
+
+<Milestone n={2} title="Wheels to motion" />
+
+In one time step the left wheel rolls `dl` metres and the right wheel `dr`. That's the wheel-speed formula from the lesson multiplied by dt: the robot's centre moves the average, and it turns by the difference over the axle width `AXLE` (0.30 m on this robot).
+
+$$
+d = \frac{d_R + d_L}{2}, \qquad \Delta\theta = \frac{d_R - d_L}{b}
+$$
+
+```python exercise title="wheel_motion(dl, dr)" hint="d = (dl + dr) / 2 and dtheta = (dr - dl) / AXLE. Return (d, dtheta)."
+def wheel_motion(dl, dr):
+    # return (d, dtheta): how far the centre moved (m) and how much it turned (rad)
+    ...
+```
+
+```python tests
+d, dth = wheel_motion(0.05, 0.05)
+assert abs(d - 0.05) < 1e-12 and abs(dth) < 1e-12, "equal distances: straight ahead 5 cm, no turn"
+d, dth = wheel_motion(0.05, 0.06)
+assert abs(d - 0.055) < 1e-12, "the centre moves the average: 0.055 m"
+assert abs(dth - 0.01 / 0.30) < 1e-12, "the right wheel went 1 cm further, so it turned 0.01 / 0.30 = 0.033 rad to the left"
+d, dth = wheel_motion(-0.02, 0.02)
+assert abs(d) < 1e-12 and dth > 0, "opposite distances: a spin on the spot to the left"
+```
+
+```python solution
+def wheel_motion(dl, dr):
+    d = (dl + dr) / 2
+    dtheta = (dr - dl) / AXLE
+    return d, dtheta
+```
+
+---
+
+<Milestone n={3} title="Update the pose" />
+
+Now move the pose. The robot was turning during the step, so neither the old heading nor the new one is quite right for the distance it covered. Use the heading halfway through the turn, θ + Δθ/2 (the **midpoint** rule from Sense, think, act), then add the turn.
+
+$$
+\begin{aligned}
+x &\leftarrow x + d\cos(\theta + \Delta\theta / 2) \\
+y &\leftarrow y + d\sin(\theta + \Delta\theta / 2) \\
+\theta &\leftarrow \theta + \Delta\theta
+\end{aligned}
+$$
+
+```python exercise title="update_pose(x, y, theta, d, dtheta)" hint="mid = theta + dtheta / 2. Return (x + d * math.cos(mid), y + d * math.sin(mid), theta + dtheta)."
+def update_pose(x, y, theta, d, dtheta):
+    # return the new (x, y, theta) after moving d metres while turning dtheta
+    ...
+```
+
+```python tests
+import math
+x, y, th = update_pose(0, 0, 0, 0.5, 0)
+assert abs(x - 0.5) < 1e-12 and abs(y) < 1e-12 and th == 0, "facing +x with no turn: move 0.5 m along x"
+x, y, th = update_pose(1, 2, math.pi / 2, 0.5, 0)
+assert abs(x - 1) < 1e-12 and abs(y - 2.5) < 1e-12, "facing +y (90°): move along y only"
+x, y, th = update_pose(3, 4, 1.0, 0, 0.3)
+assert (x, y) == (3, 4) and abs(th - 1.3) < 1e-12, "a spin on the spot changes only theta"
+x, y, th = update_pose(0, 0, 0, 0.1, 0.2)
+assert abs(th - 0.2) < 1e-12, "theta should grow by dtheta"
+assert abs(y - 0.1 * math.sin(0.1)) < 1e-12, "use the heading halfway through the turn: theta + dtheta / 2"
+```
+
+```python solution
+def update_pose(x, y, theta, d, dtheta):
+    mid = theta + dtheta / 2
+    return x + d * math.cos(mid), y + d * math.sin(mid), theta + dtheta
+```
+
+---
+
+<Milestone n={4} title="Run the whole log" />
+
+Put the pieces together. Start at (0, 0) facing 0 rad, which is where the motion-capture system says the robot started. Then, for every step in the log: ticks to distances, distances to motion, motion to a new pose. Return every pose, including the start, as a NumPy array with one row (x, y, θ) per time step.
+
+```python exercise title="dead_reckon(ticks_left, ticks_right)" hint="Keep x, y, theta and a list poses = [(0.0, 0.0, 0.0)]. Loop with zip(ticks_left, ticks_right): convert both with ticks_to_distance, call wheel_motion, then update_pose, and append. Return np.array(poses)."
+def dead_reckon(ticks_left, ticks_right):
+    x, y, theta = 0.0, 0.0, 0.0
+    poses = [(x, y, theta)]
+    # one update per step in the log
+    ...
+    return np.array(poses)
+```
+
+```python tests
+import numpy as np
+_p = np.asarray(dead_reckon([80], [80]))
+assert _p.shape == (2, 3), "one step in, two poses out: the start and one more"
+assert np.allclose(_p[0], 0), "the first pose should be the start, (0, 0, 0)"
+assert abs(_p[1, 0] - 0.050265) < 1e-6 and abs(_p[1, 1]) < 1e-12, "80 ticks on both wheels should move about 5 cm straight along x"
+est = np.asarray(dead_reckon(ticks_left, ticks_right))
+assert est.shape == (len(ticks_left) + 1, 3), f"expected {len(ticks_left) + 1} rows of (x, y, theta), got shape {est.shape}"
+assert abs(est[-1, 0] - 26.92) < 0.02 and abs(est[-1, 1] - 10.79) < 0.02, f"the estimate should finish near (26.92, 10.79), not ({est[-1, 0]:.2f}, {est[-1, 1]:.2f})"
+```
+
+```python solution
+def dead_reckon(ticks_left, ticks_right):
+    x, y, theta = 0.0, 0.0, 0.0
+    poses = [(x, y, theta)]
+    for tl, tr in zip(ticks_left, ticks_right):
+        d, dtheta = wheel_motion(ticks_to_distance(tl), ticks_to_distance(tr))
+        x, y, theta = update_pose(x, y, theta, d, dtheta)
+        poses.append((x, y, theta))
+    return np.array(poses)
+```
+
+The array `true_path` has the motion-capture poses, one row per time step, the same shape as yours. Plot both.
+
+```python run title="Estimate against the truth"
+import matplotlib.pyplot as plt
+
+est = dead_reckon(ticks_left, ticks_right)
+print(f"really ended at  ({true_path[-1, 0]:.2f}, {true_path[-1, 1]:.2f})")
+print(f"estimate says    ({est[-1, 0]:.2f}, {est[-1, 1]:.2f})")
+
+plt.plot(true_path[:, 0], true_path[:, 1], label="true path (motion capture)")
+plt.plot(est[:, 0], est[:, 1], label="dead reckoning (encoders only)")
+plt.scatter([0], [0], s=40, label="start")
+plt.axis("equal")
+plt.legend()
+plt.title("Where the robot went")
+plt.show()
+```
+
+The two paths agree for the first aisle, then slowly peel apart. By the end the estimate is about 1.7 m out, and it thinks the robot is facing 9.5° clockwise of where it really is.
+
+---
+
+<Milestone n={5} title="Measure the drift" />
+
+How does the error grow? Measure it at every time step: the straight-line distance between the estimated position and the true one.
+
+```python exercise title="position_errors(est, truth)" hint="Both are arrays with columns x, y, theta. Return np.hypot(est[:, 0] - truth[:, 0], est[:, 1] - truth[:, 1])."
+def position_errors(est, truth):
+    # return an array: the distance (m) between est and truth at every time step
+    ...
+```
+
+```python tests
+import numpy as np
+_a = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.5], [2.0, 0.0, 1.0]])
+_b = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [5.0, 4.0, 1.0]])
+_e = np.asarray(position_errors(_a, _b))
+assert _e.shape == (3,), "return one error per time step"
+assert np.allclose(_e, [0.0, 0.0, 5.0]), "errors should be [0, 0, 5]: a 3-4-5 triangle at the last step, and the heading doesn't count"
+```
+
+```python solution
+def position_errors(est, truth):
+    est = np.asarray(est)
+    truth = np.asarray(truth)
+    return np.hypot(est[:, 0] - truth[:, 0], est[:, 1] - truth[:, 1])
+```
+
+Plot it against how far the robot has driven, alongside the heading error.
+
+```python run title="Drift against distance"
+import matplotlib.pyplot as plt
+
+est = dead_reckon(ticks_left, ticks_right)
+err = position_errors(est, true_path)
+steps = np.hypot(np.diff(true_path[:, 0]), np.diff(true_path[:, 1]))
+travelled = np.concatenate([[0.0], np.cumsum(steps)])
+heading_err = np.degrees(est[:, 2] - true_path[:, 2])
+
+for metres in [10, 20, 30]:
+    k = np.searchsorted(travelled, metres)
+    print(f"after {metres} m: {err[k] * 100:5.0f} cm off, heading {heading_err[k]:5.1f}° off")
+print(f"at the end ({travelled[-1]:.1f} m): {err[-1]:.2f} m off")
+
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(9, 3.6))
+a1.plot(travelled, err)
+a1.set_xlabel("distance driven (m)")
+a1.set_ylabel("position error (m)")
+a2.plot(travelled, heading_err)
+a2.set_xlabel("distance driven (m)")
+a2.set_ylabel("heading error (°)")
+plt.tight_layout()
+plt.show()
+```
+
+7 cm after 10 m, 39 cm after 20 m, 86 cm after 30 m. Every 10 m adds more error than the 10 m before it. The heading error, on the right, creeps up steadily, mostly because the left tyre is very slightly worn (0.1% smaller), with random slip on top. Every metre driven with a wrong heading adds sideways error, which is why the position error curves upwards.
+
+---
+
+<Milestone n={6} title="Fix the heading" />
+
+If heading is the problem, measure heading better. This robot also has a **gyro** (part of its IMU) that measures how fast it turns. Added up over time, it gives a heading that stays within 0.6° of the truth over this whole run. It's in the array `gyro_heading`, one value per pose (`gyro_heading[0]` is the start).
+
+Keep the encoders for distance, but take the heading from the gyro. For step k the robot turned from `gyro_heading[k]` to `gyro_heading[k + 1]`, so the midpoint heading is their average.
+
+```python exercise title="dead_reckon_gyro(ticks_left, ticks_right, gyro)" hint="For each step k: d = (ticks_to_distance(ticks_left[k]) + ticks_to_distance(ticks_right[k])) / 2, mid = (gyro[k] + gyro[k + 1]) / 2, then x += d * cos(mid), y += d * sin(mid), theta = gyro[k + 1]."
+def dead_reckon_gyro(ticks_left, ticks_right, gyro):
+    x, y = 0.0, 0.0
+    poses = [(x, y, gyro[0])]
+    # distances from the encoders, heading from the gyro
+    ...
+    return np.array(poses)
+```
+
+```python tests
+import numpy as np
+_p = np.asarray(dead_reckon_gyro([80, 80], [80, 80], [0.0, np.pi / 2, np.pi / 2]))
+assert _p.shape == (3, 3), "two steps in, three poses out"
+assert abs(_p[1, 0] - 0.050265 * np.cos(np.pi / 4)) < 1e-6, "the first step should use the average of the two gyro headings (45°)"
+assert abs(_p[2, 2] - np.pi / 2) < 1e-12, "theta should come straight from the gyro"
+gy = np.asarray(dead_reckon_gyro(ticks_left, ticks_right, gyro_heading))
+_end = np.hypot(gy[-1, 0] - true_path[-1, 0], gy[-1, 1] - true_path[-1, 1])
+assert _end < 0.08, f"with the gyro's heading the robot should finish within 8 cm of the truth, but it's {_end:.2f} m out"
+```
+
+```python solution
+def dead_reckon_gyro(ticks_left, ticks_right, gyro):
+    x, y = 0.0, 0.0
+    poses = [(x, y, gyro[0])]
+    for k in range(len(ticks_left)):
+        d = (ticks_to_distance(ticks_left[k]) + ticks_to_distance(ticks_right[k])) / 2
+        mid = (gyro[k] + gyro[k + 1]) / 2
+        x += d * math.cos(mid)
+        y += d * math.sin(mid)
+        poses.append((x, y, gyro[k + 1]))
+    return np.array(poses)
+```
+
+```python run title="Encoders alone vs. encoders plus gyro"
+import matplotlib.pyplot as plt
+
+est = dead_reckon(ticks_left, ticks_right)
+gy = dead_reckon_gyro(ticks_left, ticks_right, gyro_heading)
+print(f"encoders only:  {position_errors(est, true_path)[-1] * 100:4.0f} cm off at the end")
+print(f"encoders + gyro: {position_errors(gy, true_path)[-1] * 100:4.0f} cm off at the end")
+
+plt.plot(true_path[:, 0], true_path[:, 1], label="true path", linewidth=3)
+plt.plot(est[:, 0], est[:, 1], label="encoders only")
+plt.plot(gy[:, 0], gy[:, 1], "--", label="encoders + gyro")
+plt.axis("equal")
+plt.legend()
+plt.title("A better heading fixes most of the drift")
+plt.show()
+```
+
+The same encoder distances, with a better heading: 169 cm of error shrinks to 5 cm. Distance errors stay small because they don't compound. Heading errors do, because they point every later metre the wrong way.
+
+---
+
+## You built *dead reckoning*
+
+You turned raw encoder ticks into a path: ticks to metres, wheels to motion, motion to pose, step after step. Then you measured how that estimate drifts, and found where most of the drift comes from.
+
+<Recap>
+
+- `ticks_to_distance`: an encoder counts turns; one turn rolls one circumference, 2πr.
+- `wheel_motion`: the centre moves the average of the wheels and turns by their difference over the axle width.
+- `update_pose` and `dead_reckon`: the unicycle model with a midpoint heading, run over the whole log. That's **odometry**.
+- Odometry **drifts**, and faster than linearly: heading errors push every later metre off course.
+- A better heading (a gyro) removes most of it. Correcting position as well needs sensors that see the world.
+
+</Recap>
+
+<Stretch>
+
+- Calibrate the worn tyre. Multiply the left wheel's distances by a factor between 0.995 and 1.005 inside `dead_reckon`, and find the factor that makes the encoders-only path finish closest to the truth. (Real robots calibrate by driving a square both ways, a test called UMBmark.)
+- Swap the midpoint rule for the exact arc update from the lesson. Does the final position change by more than a millimetre?
+- Make the encoders coarser: `np.diff(np.concatenate([[0], np.cumsum(ticks_left) // 10])) * 10` keeps the same units but throws away detail, like a 50-tick encoder. Do the same for the right wheel. How much worse does the path get?
+- Plot the heading error of `gyro_heading` against time. It drifts too, only far more slowly than the wheels.
+
+</Stretch>
+
+Next chapter: run kinematics backwards. Given where the hand should be, find the joint angles.

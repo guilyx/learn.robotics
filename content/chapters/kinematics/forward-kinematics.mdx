@@ -1,0 +1,252 @@
+## From joints to *hand*
+
+A robot arm always knows its joint angles: there's an encoder on every joint. What it usually needs to know is where its hand is. Is the gripper above the box yet? Is the torch on the seam?
+
+Working out where the hand is from the joint values is called **forward kinematics**, or **FK**. Every arm controller computes it, many times a second.
+
+Start with the simplest real arm: two links in a flat plane, a shoulder and an elbow. The upper arm is 1 m long and the forearm 0.8 m.
+
+- **θ₁** (theta one) is the shoulder angle, measured from the x axis.
+- **θ₂** is the elbow angle, measured from the line of the upper arm. At θ₂ = 0 the arm is straight.
+
+<TwoLinkArm />
+
+Drag the elbow and the hand, and watch the hand's coordinates change. Now leave θ₂ alone and move only θ₁: the whole arm swings round as one stiff piece.
+
+---
+
+## The *elbow* first
+
+The elbow sits at the end of the upper arm: 1 m from the shoulder, at angle θ₁. Picture a right-angled triangle. The upper arm is the long side, and its shadows on the x and y axes are the other two sides:
+
+$$
+x_\text{elbow} = L_1 \cos\theta_1, \qquad y_\text{elbow} = L_1 \sin\theta_1
+$$
+
+In words: cosine gives the part of the link that points along x, and sine the part that points along y. **L₁** is the upper arm's length.
+
+```python run title="Where is the elbow?"
+import math
+
+L1 = 1.0
+theta1 = math.radians(30)
+
+x_elbow = L1 * math.cos(theta1)
+y_elbow = L1 * math.sin(theta1)
+print(f"elbow at ({x_elbow:.3f}, {y_elbow:.3f}) m")
+```
+
+At θ₁ = 30° the elbow is at (0.866, 0.500): most of the link points along x, and the tip is half a metre up.
+
+<Analogy title="A shadow at noon">
+Hold a 1 m stick at 30° above the floor with the sun straight overhead. Its shadow on the floor is 0.87 m long: that's the x part. The tip is 0.5 m above the floor: that's the y part. Tilt the stick up and the shadow shrinks while the height grows.
+</Analogy>
+
+---
+
+## Then the *hand*
+
+The forearm starts at the elbow. It points at θ₁ + θ₂, not θ₂, because the elbow angle is measured from the upper arm. Joint angles like this are **relative**: each joint only knows the angle between its own two links.
+
+$$
+\begin{aligned}
+x_\text{hand} &= L_1\cos\theta_1 + L_2\cos(\theta_1+\theta_2) \\
+y_\text{hand} &= L_1\sin\theta_1 + L_2\sin(\theta_1+\theta_2)
+\end{aligned}
+$$
+
+In words: go to the elbow, then go another L₂ (the forearm's length) in the forearm's direction. At the arm's starting angles, θ₁ = 30° and θ₂ = 45°, the forearm points at 75° and the hand is at (1.07, 1.27).
+
+<Predict
+  question="Upper arm 1 m, forearm 0.8 m. Set θ₁ = 90° (upper arm straight up) and θ₂ = −90°. What is the hand's x coordinate?"
+  min={-2}
+  max={2}
+  step={0.1}
+  unit=" m"
+  answer={0.8}
+  tolerance={0.05}
+  explain="The elbow is at (0, 1). The forearm points at 90° + (−90°) = 0°, straight along x, so the hand is at (0.8, 1). If you said 0, you measured θ₂ from the x axis: the forearm would then point straight down."
+/>
+
+Check it on the arm: set θ₁ to 90° and θ₂ to −90°.
+
+<TwoLinkArm t1={0} t2={0} />
+
+---
+
+## Write *fk*
+
+Turn the two lines of maths into a function. It takes both joint angles (in radians) and both link lengths, and returns where the hand is.
+
+```python exercise title="fk(theta1, theta2, l1, l2)" hint="The elbow is (l1 * cos(theta1), l1 * sin(theta1)). Add l2 * cos(theta1 + theta2) to x and l2 * sin(theta1 + theta2) to y."
+import math
+
+def fk(theta1, theta2, l1, l2):
+    # angles in radians, lengths in metres
+    # return the hand position as a tuple (x, y)
+    ...
+```
+
+```python tests
+import math
+x, y = fk(0, 0, 1.0, 0.8)
+assert abs(x - 1.8) < 1e-9 and abs(y) < 1e-9, "a straight arm along x should put the hand at (1.8, 0)"
+x, y = fk(math.pi / 2, -math.pi / 2, 1.0, 0.8)
+assert abs(x - 0.8) < 1e-9 and abs(y - 1.0) < 1e-9, "θ1 = 90°, θ2 = -90° should give (0.8, 1.0): the forearm points at θ1 + θ2"
+x, y = fk(0, math.pi, 1.0, 0.8)
+assert abs(x - 0.2) < 1e-9 and abs(y) < 1e-9, "folded right back (θ2 = 180°), the hand should be 0.2 m from the shoulder"
+x, y = fk(math.radians(30), math.radians(45), 1.0, 0.8)
+assert abs(x - 1.0731) < 1e-3 and abs(y - 1.2727) < 1e-3, f"θ1 = 30°, θ2 = 45° should give about (1.073, 1.273), not ({x:.3f}, {y:.3f})"
+```
+
+```python solution
+import math
+
+def fk(theta1, theta2, l1, l2):
+    x = l1 * math.cos(theta1) + l2 * math.cos(theta1 + theta2)
+    y = l1 * math.sin(theta1) + l2 * math.sin(theta1 + theta2)
+    return x, y
+```
+
+<UnderTheHood title="Which way does the hand point?">
+For a gripper you also need its direction, not only its position. With relative angles it's the sum: the forearm, and anything bolted to it, points at θ₁ + θ₂. So the full FK of a planar arm is three numbers, (x, y, θ₁ + θ₂): the hand's pose, in the same form as a robot's pose in [Sense, think, act](/learn/sense-think-act/state).
+</UnderTheHood>
+
+---
+
+## Tracing the *hand*
+
+Turn the trace on, then move one joint at a time and watch the shape the hand draws.
+
+<Quiz
+  question="Hold the shoulder still and sweep the elbow all the way round. What does the hand draw?"
+  options={["A circle around the shoulder, 1.8 m in radius", "A circle around the elbow, 0.8 m in radius", "A straight line", "A figure of eight"]}
+  answer={1}
+  feedback={["That would need the whole arm to turn as one piece, which is what the shoulder does.", null, "The forearm has a fixed length, so its tip can't go in a straight line from one fixed point.", "Only one joint moves, and it turns at a fixed point, so the path can't cross itself."]}
+  explain="With the shoulder still, the elbow doesn't move. The forearm turns about it, so the hand goes round a circle of radius L₂ = 0.8 m centred on the elbow."
+/>
+
+<TwoLinkArm trace t1={20} t2={60} />
+
+Each joint on its own draws a circle. Sweeping the shoulder turns the whole arm as one rigid piece, so the hand circles the shoulder. Here, with the elbow at 60°, that circle has a radius of 1.56 m. The code below plots both sweeps with the same formula as your `fk`.
+
+```python run autorun title="One joint at a time"
+import numpy as np
+import matplotlib.pyplot as plt
+
+def hand(t1, t2, l1=1.0, l2=0.8):
+    return l1 * np.cos(t1) + l2 * np.cos(t1 + t2), l1 * np.sin(t1) + l2 * np.sin(t1 + t2)
+
+sweep = np.radians(np.arange(-180, 181, 3))
+plt.plot(*hand(np.radians(20), sweep), label="elbow sweeps, shoulder at 20°")
+plt.plot(*hand(sweep, np.radians(60)), label="shoulder sweeps, elbow at 60°")
+
+plt.scatter([0], [0], s=40, label="shoulder")
+plt.axis("equal")
+plt.legend()
+plt.title("Where the hand goes")
+plt.show()
+```
+
+---
+
+## A chain of *transforms*
+
+In [Frames & transforms](/learn/frames/chaining-frames) you chained frames: world to robot to sensor, one matrix each. An arm is the same idea. Put a frame on every link. Each joint is a rotate-then-shift: turn by θ, then move along the link to the next joint.
+
+Below, each joint carries its own small frame. Every frame is rotated relative to the one before it, which is why the angles add up. The hand's frame is all of them chained together.
+
+<LinkChain />
+
+<UnderTheHood title="FK as a product of matrices">
+A rotation by θ followed by a shift of L along the new x axis is one homogeneous transform:
+
+$$
+T(\theta, L) = \begin{bmatrix} \cos\theta & -\sin\theta & L\cos\theta \\ \sin\theta & \cos\theta & L\sin\theta \\ 0 & 0 & 1 \end{bmatrix}
+$$
+
+The hand's frame, seen from the base, is $T(\theta_1, L_1)\,T(\theta_2, L_2)$. Its last column is the hand's position, and its top-left 2×2 block is the hand's rotation, by θ₁ + θ₂.
+
+```python run title="FK by multiplying transforms"
+import numpy as np
+
+def T(theta, L):
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s, L * c],
+                     [s,  c, L * s],
+                     [0,  0, 1.0]])
+
+t1, t2 = np.radians(30), np.radians(45)
+hand_frame = T(t1, 1.0) @ T(t2, 0.8)
+print(np.round(hand_frame, 3))
+formula = (np.cos(t1) + 0.8 * np.cos(t1 + t2), np.sin(t1) + 0.8 * np.sin(t1 + t2))
+print("hand at", np.round(hand_frame[:2, 2], 3), "  the fk formula says", np.round(formula, 3))
+```
+
+Adding a link means multiplying by one more matrix.
+</UnderTheHood>
+
+<DeepDive title="Arms in 3D: DH parameters and screws">
+In 3D every joint's frame needs a full 4×4 transform, and choosing where to put each frame is fiddly. The classic recipe is the **Denavit–Hartenberg (DH)** convention: four numbers per joint (θ, d, a, α) that fix each frame relative to the previous one, so a whole arm becomes a table with one row per joint. Many modern libraries use the **product of exponentials** instead, which describes each joint by its screw axis in the base frame and avoids DH's frame-placement rules.
+
+Either way, FK is a product of one matrix per joint. It always has exactly one answer, and it costs a handful of multiplications. Going the other way, from a hand pose to joint values, is far harder: there may be several answers or none. That's the next chapter, Inverse kinematics.
+</DeepDive>
+
+---
+
+## Any number of *links*
+
+The same idea works for any number of links. Keep a running angle as you walk out along the arm: each joint adds its θ to it, and each link moves you L in the direction of the running angle.
+
+```python exercise title="fk_chain(thetas, lengths)" hint="Start with x = y = 0 and angle = 0. For each theta and l (use zip): angle += theta, then x += l * cos(angle) and y += l * sin(angle)."
+import math
+
+def fk_chain(thetas, lengths):
+    # thetas: relative joint angles in radians, one per link
+    # lengths: link lengths in metres
+    # return the hand position as a tuple (x, y)
+    ...
+```
+
+```python tests
+import math
+x, y = fk_chain([0.3, 0.4], [1.0, 0.8])
+ex = math.cos(0.3) + 0.8 * math.cos(0.7)
+ey = math.sin(0.3) + 0.8 * math.sin(0.7)
+assert abs(x - ex) < 1e-9 and abs(y - ey) < 1e-9, "with two links fk_chain should give the same answer as fk"
+x, y = fk_chain([0, 0, 0], [0.5, 0.5, 0.5])
+assert abs(x - 1.5) < 1e-9 and abs(y) < 1e-9, "three straight 0.5 m links: the hand is at (1.5, 0)"
+x, y = fk_chain([math.pi / 2] * 4, [1.0] * 4)
+assert abs(x) < 1e-9 and abs(y) < 1e-9, "four 1 m links, each turning 90° from the last, walk round a square back to the start"
+x, y = fk_chain([math.radians(60), math.radians(-30), math.radians(-30)], [0.6, 0.6, 0.6])
+assert abs(x - 1.4196) < 1e-3 and abs(y - 0.8196) < 1e-3, f"expected about (1.420, 0.820), got ({x:.3f}, {y:.3f}). Are you adding up the angles?"
+```
+
+```python solution
+import math
+
+def fk_chain(thetas, lengths):
+    x, y, angle = 0.0, 0.0, 0.0
+    for theta, l in zip(thetas, lengths):
+        angle += theta
+        x += l * math.cos(angle)
+        y += l * math.sin(angle)
+    return x, y
+```
+
+A snake robot, a tentacle-like arm or a robot finger with many joints all use this loop. The only change in 3D is that "add the angle" becomes "multiply by the next rotation".
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Forward kinematics** turns joint values into the hand's position and direction.
+- Two links: the elbow is at (L₁ cos θ₁, L₁ sin θ₁); the hand is L₂ further on, in direction θ₁ + θ₂.
+- Joint angles are **relative**, so each link's direction is the sum of every joint angle before it.
+- FK is a chain of transforms, one rotate-then-shift per joint, and it always has exactly one answer.
+
+</Recap>
+
+Next: the set of every place the hand can reach, and the awkward poses at its edges.
