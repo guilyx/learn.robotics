@@ -1,0 +1,249 @@
+## The world as *squares*
+
+A cloud of lidar points shows where surfaces are. A robot that wants to drive needs answers to other questions: is it safe to go *here*? Where has it never looked?
+
+An **occupancy grid** answers both. It divides the floor into small square **cells**, like graph paper, often 5 cm on a side. Each cell stores one number: the probability that something is in it.
+
+- Close to 0: **free**. Safe to drive through.
+- Close to 1: **occupied**. Something is there.
+- Exactly 0.5: **unknown**. Nobody has looked.
+
+A new map starts with every cell at 0.5. Mapping is the job of turning that grey into black and white.
+
+<Analogy title="Fog of war">
+In many strategy games the map starts dark and fills in wherever your units have been. An occupancy grid is the robot's fog of war, with one extra rule: every square also records how sure the robot is.
+</Analogy>
+
+<Quiz
+  question="A robot maps a 20 m × 20 m warehouse floor with 5 cm cells. How many cells is that?"
+  options={["400", "8,000", "160,000", "16 million"]}
+  answer={2}
+  feedback={["That's the number along one side: 20 m / 5 cm = 400. The grid is 400 by 400.", "Check the multiplication: the grid is 400 cells by 400 cells.", null, "That would need 5 mm cells. At 5 cm it's 400 × 400."]}
+  explain="20 m / 0.05 m = 400 cells per side, and 400 × 400 = 160,000 cells. At one byte per cell, that's 160 kB: tiny for a computer."
+/>
+
+<UnderTheHood title="How ROS stores a grid map">
+ROS sends maps as an `OccupancyGrid` message: the resolution (metres per cell), the world position of the bottom-left cell, the width and height, and one byte per cell. Each byte holds the occupancy as a percentage from 0 to 100, or −1 for unknown. Saved to disk, a map is a greyscale image plus a small YAML file with the resolution, the origin and the thresholds for calling a pixel free or occupied.
+</UnderTheHood>
+
+---
+
+## What one beam *says*
+
+A beam that travelled 2 m and came back tells you two things:
+
+1. The cells it passed through are probably **free**. Light went straight through them.
+2. The cell where it stopped is probably **occupied**. Something there sent the light back.
+
+It says nothing about the cells beyond the hit, because the beam never got there. A beam with no echo says only that its path was probably free.
+
+Turning a reading into "what it says about each cell" is called an **inverse sensor model**. "Inverse" because it works backwards: from a measurement to the world that caused it.
+
+<BeamCells />
+
+Aim the beam at the block, then into open space (the max range here is 3 m). Switch to a whole scan: a fan of free cells with a rim of occupied ones.
+
+Why only "probably"? The range is a little noisy, the beam can clip a corner, and the thing it hit might be a person who's gone by the next scan.
+
+<UnderTheHood title="Which cells does a beam cross?">
+The cells come from **Bresenham's line algorithm**, written in 1962 by Jack Bresenham for driving pen plotters at IBM. It steps from the robot's cell towards the hit cell one cell at a time along the longer axis, keeping an integer running error that says when to also step along the shorter axis. No floating point, no division: only additions and comparisons, which made it fast enough for 1960s hardware and still makes it a common choice. You'll write it in this chapter's project.
+
+Bresenham picks one cell per step, so it can skip a cell the line only clips at a corner. The Amanatides–Woo traversal (1987) visits every cell the line touches, at a little more cost.
+</UnderTheHood>
+
+---
+
+## Adding up *evidence*
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+L_OCC = math.log(0.7 / 0.3)    # a hit says "70% occupied": about +0.85
+L_FREE = math.log(0.4 / 0.6)   # a pass-through says "40% occupied": about -0.41
+L_MIN, L_MAX = -2.0, 3.5       # clamp: p stays between about 0.12 and 0.97
+```
+
+One beam isn't proof. A cell hit by 20 beams and passed through by none is surely occupied. A cell hit once and passed through 10 times was probably a fluke. So each cell keeps a running total of the evidence.
+
+The neat way to keep that total is **log-odds**. The **odds** of a cell compare "occupied" with "free": p = 0.8 is odds of 0.8 / 0.2 = 4, "four to one". Log-odds is the natural logarithm of the odds:
+
+$$
+\ell = \log \frac{p}{1 - p}
+$$
+
+Unknown (p = 0.5) is ℓ = 0. Positive means probably occupied, negative means probably free. And updating becomes addition: every hit adds the same amount (+0.85 here), every pass-through adds −0.41.
+
+<LogOddsCell />
+
+Press "Beam ends here" a few times, then "Beam passes through". The log-odds add up along the bottom axis. The probability follows the S-shaped curve, so it can approach 0 or 1 but never reach them.
+
+<KeyIdea>
+In log-odds, evidence *adds*. Hits push a cell up, pass-throughs push it down.
+</KeyIdea>
+
+To convert back, solve the formula above for p: $p = 1 - \dfrac{1}{1 + e^{\ell}}$.
+
+```python exercise title="log_odds(p) and prob(l)" hint="log_odds: return math.log(p / (1 - p)). prob: return 1 - 1 / (1 + math.exp(l))."
+import math
+
+def log_odds(p):
+    # probability -> log-odds
+    ...
+
+def prob(l):
+    # log-odds -> probability
+    ...
+```
+
+```python tests
+assert abs(log_odds(0.5)) < 1e-12, "unknown (p = 0.5) should be log-odds 0"
+assert abs(log_odds(0.7) - 0.8473) < 1e-3, "p = 0.7 should be about +0.85"
+assert abs(log_odds(0.4) + 0.4055) < 1e-3, "p = 0.4 should be about -0.41"
+assert abs(prob(0) - 0.5) < 1e-12, "log-odds 0 should be p = 0.5"
+assert abs(prob(-2) - 0.1192) < 1e-3, "log-odds -2 should be p of about 0.12"
+assert abs(prob(log_odds(0.93)) - 0.93) < 1e-9, "prob(log_odds(p)) should give p back"
+```
+
+```python solution
+import math
+
+def log_odds(p):
+    return math.log(p / (1 - p))
+
+def prob(l):
+    return 1 - 1 / (1 + math.exp(l))
+```
+
+<UnderTheHood title="Why adding is the same as Bayes' rule">
+Bayes' rule in odds form says: new odds = old odds × how much more likely this reading is if the cell is occupied than if it's free. Combining several independent readings means multiplying all those factors. Take the logarithm and the multiplications become additions.
+
+The two numbers here are the inverse sensor model in log-odds: a hit says "70% occupied", so it adds log(0.7 / 0.3) ≈ +0.85. A pass-through says "40% occupied", so it adds log(0.4 / 0.6) ≈ −0.41. Adding also dodges a numerical trap: multiply enough probabilities near 1 and the computer rounds the answer to exactly 1, after which no evidence can ever move it.
+</UnderTheHood>
+
+---
+
+## Never quite *certain*
+
+Rooms change. A chair gets pushed in, a door opens, a box is moved. The map has to be able to change its mind.
+
+<Predict
+  question="A chair stood in one cell for a while: 20 beams hit it (+0.85 each). Then it's moved away, and every scan one beam passes through the cell (−0.41 each). How many scans until the map calls the cell free again (log-odds below 0)?"
+  min={0}
+  max={60}
+  step={1}
+  unit=" scans"
+  answer={42}
+  tolerance={4}
+  explain="20 × 0.85 ≈ 16.9 of evidence for 'occupied'. Each pass-through takes away 0.41, so it takes 42 of them to get below 0. For about 40 scans the robot avoids a chair that isn't there."
+/>
+
+The fix is to **clamp** the log-odds: never let them go above an upper limit or below a lower one. Here the limits are −2 and +3.5, which is p ≈ 0.12 and p ≈ 0.97. A cell can be very sure, but never so sure it can't be talked round.
+
+<LogOddsCell clampable />
+
+Turn the clamp on, press "Beam ends here" 20 times, then count the pass-throughs it takes to make the cell free again. With the clamp it's 9, not 42.
+
+<DeepDive title="Where the update comes from">
+Treat each cell $m$ as a binary random variable and assume (1) the world doesn't change while you map, and (2) cells are independent of each other. Bayes' rule then gives the classic update (Thrun, Burgard and Fox, *Probabilistic Robotics*, chapter 9):
+
+$$
+\ell_t = \ell_{t-1} + \log\frac{p(m \mid z_t, x_t)}{1 - p(m \mid z_t, x_t)} - \ell_0
+$$
+
+where $p(m \mid z_t, x_t)$ is the inverse sensor model (0.7 for a hit, 0.4 for a pass-through) and $\ell_0$ is the prior's log-odds, 0 for a prior of 0.5.
+
+Both assumptions are false, which is why clamping helps: the world does change, and neighbouring cells are strongly correlated (one wall covers a whole row of cells). Occupancy grids were introduced by Moravec and Elfes in 1985 for a robot with sonar sensors, whose wide beams made a good inverse model essential. The numbers in this lesson (0.7, 0.4, and a clamp at 0.12 and 0.97) are the defaults of OctoMap, a widely used 3D version that stores its cells in an octree.
+</DeepDive>
+
+---
+
+## Watch a map *grow*
+
+Now put it all together. A robot drives through a room. It knows exactly where it is at every moment (the next lesson takes that away). Each time it has driven 25 cm it takes a scan and updates the grid: every beam votes its cells free and its last cell occupied.
+
+<OccupancyBuilder />
+
+Press Drive, or step one scan at a time. Free cells fade into the paper, occupied cells fill with ink, and the grey shrinks to the places no beam can reach: inside the furniture and in shadows behind it. Show the true room to check the result.
+
+Then try the slider. It scales every update, so it sets how much one reading counts. At ×0.25, only about a quarter of the room is mapped after 10 scans; at ×1, about half. Big steps aren't free, though. At ×3 the finished map has 41 wrong cells, against 11 at ×1 and none at ×0.25. Beams that skim along a wall pass through its edge cells and vote them free. When each vote is big, whichever beam came last wins.
+
+<Quiz
+  question="The robot drives past a person standing in the corridor. Later the person has walked off. What happens to their cells in the map?"
+  options={["They stay occupied forever", "Later beams pass through those cells and gradually vote them back to free", "They go back to unknown"]}
+  answer={1}
+  feedback={["Only if no beam ever passes through those cells again. Each pass-through takes 0.41 off.", null, "The map never forgets on its own. It only changes when new readings arrive."]}
+  explain="Every new beam through those cells adds −0.41. Thanks to the clamp, nine pass-throughs are enough to clear even a cell the map was sure about."
+/>
+
+---
+
+## One cell *in code*
+
+Here's the whole update for a single cell, the line every occupancy-grid mapper runs millions of times. The constants are already set up: `L_OCC` (+0.85), `L_FREE` (−0.41), `L_MIN` (−2) and `L_MAX` (3.5).
+
+```python exercise title="update_cell(l, hit)" hint="Add L_OCC if hit is True, otherwise L_FREE. Then clamp: min(L_MAX, max(L_MIN, l))."
+def update_cell(l, hit):
+    # l: the cell's log-odds; hit: True if the beam ended here, False if it passed through
+    # return the new, clamped log-odds
+    ...
+```
+
+```python tests
+assert abs(update_cell(0.0, True) - L_OCC) < 1e-12, "a hit on an unknown cell should give L_OCC (about +0.85)"
+assert abs(update_cell(0.0, False) - L_FREE) < 1e-12, "a pass-through on an unknown cell should give L_FREE (about -0.41)"
+assert abs(update_cell(1.0, False) - (1.0 + L_FREE)) < 1e-12, "evidence should add to what's already there"
+assert update_cell(3.4, True) == L_MAX, "don't go above L_MAX (3.5)"
+assert update_cell(-1.9, False) == L_MIN, "don't go below L_MIN (-2)"
+```
+
+```python solution
+def update_cell(l, hit):
+    l = l + (L_OCC if hit else L_FREE)
+    return min(L_MAX, max(L_MIN, l))
+```
+
+Now use it on a row of 30 cells, 10 cm each, looking down a corridor at a wall whose surface is 2.05 m away. The lidar's range noise here is 4 cm. Each reading passes through the cells in front of the hit and hits one cell.
+
+```python run autorun title="Ten readings down a corridor"
+CELL = 0.1
+cells = np.zeros(30)                      # log-odds, all unknown
+rng = np.random.default_rng(2)
+snapshots = {}
+for k in range(1, 11):
+    r = 2.05 + rng.normal(0, 0.04)        # one noisy range reading
+    hit = int(r // CELL)                  # the cell it ended in
+    for i in range(hit):
+        cells[i] = update_cell(cells[i], False)
+    cells[hit] = update_cell(cells[hit], True)
+    print(f"reading {k:2d}: {r:.3f} m, ends in cell {hit}")
+    if k in (1, 3, 10):
+        snapshots[k] = 1 - 1 / (1 + np.exp(cells))
+
+for k, p in snapshots.items():
+    plt.step(np.arange(30) * CELL, p, where="post", label=f"after {k} reading{'s' if k > 1 else ''}")
+plt.axvline(2.05, linestyle="--", linewidth=1, label="the wall")
+plt.xlabel("distance down the corridor (m)")
+plt.ylabel("p(occupied)")
+plt.legend()
+plt.show()
+```
+
+Reading 4 came up short and ended in cell 19, but every other reading passed through that cell and voted it back to free. Reading 5 came back long and put a hit in cell 21. No beam ever gets past the wall to correct it, so cell 21 stays at 0.7 for good. Shadows like this are why the far side of thick things stays uncertain.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- An **occupancy grid** splits the floor into cells, each holding p(occupied): 0 free, 1 occupied, 0.5 unknown.
+- The **inverse sensor model**: cells a beam passes through are probably free, the cell it ends in is probably occupied, cells beyond learn nothing.
+- Keep each cell in **log-odds**, $\ell = \log\frac{p}{1-p}$, so evidence **adds**: +0.85 per hit, −0.41 per pass-through.
+- **Clamp** the log-odds so the map can change its mind when the world changes.
+- With known poses, mapping is this one update, repeated for every beam of every scan.
+
+</Recap>
+
+Next: what happens when the robot doesn't know its pose either.

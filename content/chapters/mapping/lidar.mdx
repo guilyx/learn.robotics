@@ -1,0 +1,278 @@
+## A ruler made of *light*
+
+A robot that finds walls by bumping into them can clean a floor, slowly. To plan a route through a room, it needs to see the room before it touches anything. The sensor most mapping robots use for that is a **lidar** (light detection and ranging).
+
+A lidar fires a short pulse of laser light and waits for the echo. Light covers about 30 cm in a nanosecond (a billionth of a second), so timing the round trip tells you how far away the surface is:
+
+$$
+\text{distance} = \frac{\text{speed of light} \times \text{round-trip time}}{2}
+$$
+
+The 2 is there because the light goes out and comes back. Measuring distance like this is called **time of flight**.
+
+<Predict
+  question="A wall is 3 m from the lidar. How long does the pulse take to come back?"
+  min={0}
+  max={50}
+  step={1}
+  unit=" ns"
+  answer={20}
+  tolerance={2}
+  explain="The light travels 6 m in total, there and back. At 0.3 m per nanosecond, that takes 20 ns."
+/>
+
+<TimeOfFlight />
+
+Drag the wall and fire again. Each extra metre adds about 6.7 ns to the round trip. To measure to the nearest centimetre, the lidar's electronics have to time the echo to within about 67 picoseconds (thousandths of a nanosecond).
+
+<UnderTheHood title="Not every lidar times a pulse">
+Timing a pulse is the classic method. Some lidars do it differently:
+
+- **Triangulation.** Many cheap 2D lidars, including many on robot vacuums, shine the laser at the target and watch the spot with a small camera set a few centimetres to the side. The further away the target, the more the spot shifts across the camera's sensor. It's accurate up close and gets worse with distance.
+- **Phase shift.** The laser's brightness is wobbled at a steady frequency, and the lidar measures how far out of step the returning light is.
+- **FMCW** (frequency-modulated continuous wave). The laser's frequency is swept up and down. Comparing outgoing and returning light gives the distance, and the Doppler shift gives the speed of whatever it hit.
+
+Whatever the method, the output is the same: a distance along a known direction.
+</UnderTheHood>
+
+---
+
+## One full *sweep*
+
+One distance isn't a picture. So the lidar spins: a motor turns the laser (or a mirror in front of it) round and round, firing thousands of pulses a second. Each pulse is a **beam**, and it gives you two numbers: the **angle** it was fired at and the **range** it measured. One full turn of beams is a **scan**.
+
+<LidarScan />
+
+Drag the robot around and turn it. On the right, "Range vs angle" is the scan exactly as the lidar reports it: a list of ranges, one per angle. Switch to "x, y" to see the same numbers as points around the robot. Turn the robot: the room in the plot spins the other way, because the plot is drawn from the robot's point of view.
+
+<UnderTheHood title="What a scan looks like in code">
+A scan is usually sent as a start angle, the angle between beams, and an array of ranges. ROS, the most common robot software framework, calls this message `LaserScan`: `angle_min`, `angle_increment`, `range_min`, `range_max` and `ranges[]` (plus optional `intensities[]`, how bright each echo was). Beam `i` was fired at `angle_min + i * angle_increment`, so the angles themselves are never stored.
+
+Drivers disagree about how to report "no echo": some use infinity, some `NaN`, some 0. Check yours before you trust a 0.
+</UnderTheHood>
+
+---
+
+## From polar to *Cartesian*
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+# The room from the visuals: 8 m x 5 m, plus furniture (x0, y0, x1, y1) in metres
+ROOM = (0.0, 0.0, 8.0, 5.0)
+FURNITURE = [
+    (3.9, 0.0, 4.1, 2.8),   # partition wall
+    (1.0, 3.2, 2.3, 4.0),   # table
+    (5.5, 4.3, 7.0, 5.0),   # cabinet
+    (6.0, 1.4, 6.4, 1.8),   # pillar
+    (1.5, 0.9, 2.5, 1.4),   # crate
+]
+
+def _segments():
+    segs = []
+    for x0, y0, x1, y1 in [ROOM] + FURNITURE:
+        c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for i in range(4):
+            segs.append(c[i] + c[(i + 1) % 4])
+    return np.array(segs)
+
+_SEGS = _segments()
+
+def lidar_scan(x, y, theta, n_beams=180, max_range=6.0, noise=0.02, seed=0):
+    """Simulate a 360-degree lidar at pose (x, y, theta). Returns (angles, ranges), angles in the robot frame."""
+    angles = np.linspace(-np.pi, np.pi, n_beams, endpoint=False)
+    d = np.stack([np.cos(theta + angles), np.sin(theta + angles)], 1)[:, None, :]
+    a, b = _SEGS[None, :, :2], _SEGS[None, :, 2:]
+    e = b - a
+    f = a - np.array([x, y])
+    den = d[..., 0] * e[..., 1] - d[..., 1] * e[..., 0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (f[..., 0] * e[..., 1] - f[..., 1] * e[..., 0]) / den
+        u = (f[..., 0] * d[..., 1] - f[..., 1] * d[..., 0]) / den
+    t = np.where((np.abs(den) > 1e-12) & (t > 0) & (u >= 0) & (u <= 1), t, np.inf).min(axis=1)
+    t = t + np.random.default_rng(seed).normal(0, noise, n_beams)
+    return angles, np.where(t >= max_range, max_range, t)
+
+def draw_room(ax):
+    x0, y0, x1, y1 = ROOM
+    ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color="0.45", lw=1.5)
+    for fx0, fy0, fx1, fy1 in FURNITURE:
+        ax.add_patch(plt.Rectangle((fx0, fy0), fx1 - fx0, fy1 - fy0, color="0.8", zorder=0))
+    ax.set_aspect("equal")
+```
+
+A scan comes in **polar** form: an angle and a distance, measured from the lidar. To draw it, or to compare it with a map, you want **Cartesian** points: an x and a y.
+
+In the robot's own frame (x straight ahead, y to the left, as in Frames & transforms), a beam fired at angle $a$ that measured range $r$ ended at
+
+$$
+x = r\cos a, \qquad y = r\sin a
+$$
+
+The robot below is at (2.8 m, 2.2 m), facing along the room's x axis. Here are a few of its beams:
+
+```python run title="A real-looking scan: angles and ranges"
+angles, ranges = lidar_scan(2.8, 2.2, 0.0)
+print(f"{len(ranges)} beams, one every {np.degrees(angles[1] - angles[0]):.0f} degrees")
+for a, r in list(zip(angles, ranges))[::30]:
+    print(f"angle {np.degrees(a):7.1f} deg   range {r:.2f} m")
+```
+
+The beam straight ahead (0°) measured 1.09 m: that's the partition wall, 1.1 m in front. Now turn the whole scan into points. NumPy applies `np.cos` and `np.sin` to every element of an array at once, so this needs no loop.
+
+```python exercise title="scan_to_points(angles, ranges)" hint="Return two arrays: ranges * np.cos(angles) and ranges * np.sin(angles)."
+def scan_to_points(angles, ranges):
+    # return (xs, ys): each beam's end point in the robot's frame
+    ...
+```
+
+```python tests
+_xs, _ys = scan_to_points(np.array([0.0, np.pi / 2, np.pi]), np.array([1.0, 2.0, 3.0]))
+assert np.allclose(_xs, [1, 0, -3]) and np.allclose(_ys, [0, 2, 0], atol=1e-12), "0° should land on +x, 90° on +y and 180° on -x"
+_xs, _ys = scan_to_points(np.array([np.pi / 4]), np.array([np.sqrt(2)]))
+assert np.allclose(_xs, [1]) and np.allclose(_ys, [1]), "a beam at 45° with range √2 should end at (1, 1)"
+_xs, _ys = scan_to_points(angles, ranges)
+assert len(_xs) == len(ranges) == len(_ys), "return one x and one y for every beam"
+```
+
+```python solution
+def scan_to_points(angles, ranges):
+    return ranges * np.cos(angles), ranges * np.sin(angles)
+```
+
+```python run autorun title="The scan, from the robot's point of view"
+xs, ys = scan_to_points(angles, ranges)
+plt.scatter(xs, ys, s=6, label="beam end points")
+plt.scatter([0], [0], marker="o", s=60, label="the robot")
+plt.axis("equal")
+plt.xlabel("x, ahead (m)")
+plt.ylabel("y, left (m)")
+plt.legend()
+plt.title("One scan in the robot's frame")
+plt.show()
+```
+
+---
+
+## How fine, how *far*
+
+Two numbers describe what a lidar can see:
+
+- **Angular resolution**: the angle between neighbouring beams.
+- **Max range**: past this, the echo is too faint to detect.
+
+Beams fan out as they travel. Two beams 1° apart are about 1.7 cm apart at 1 m, and about 17 cm apart at 10 m: the gap is the range times the angle in radians. So a chair leg 3 cm wide, 5 m away, can fall between two beams and never be seen.
+
+<Quiz
+  question="Your lidar fires a beam every 1°. How far apart are two neighbouring beams 4 m away?"
+  options={["About 0.7 cm", "About 7 cm", "About 70 cm", "Still 1°: the distance doesn't matter"]}
+  answer={1}
+  feedback={["That's ten times too small. 1° is about 0.0175 radians; multiply by 4 m.", null, "That's ten times too big. 1° is about 0.0175 radians; multiply by 4 m.", "The angle stays 1°, but the distance between the beams grows with range."]}
+  explain="The gap is range × angle in radians: 4 m × 0.0175 ≈ 0.07 m, about 7 cm."
+/>
+
+Go back to the sweep above and set 20° between beams. A few metres out, the beams are about a metre apart, and the 40 cm pillar can vanish between them.
+
+Every range is a little noisy too, usually by a centimetre or two. That's small next to a room, but it means no single reading is exact.
+
+<UnderTheHood title="Real lidars">
+A low-cost 2D lidar, the kind on robot vacuums and hobby robots, typically spins 5 to 10 times a second, takes a reading every degree or less, and reaches roughly 10 m. Industrial safety scanners go finer (a quarter of a degree or better) and further (tens of metres). The 3D lidars on self-driving cars stack 16 to 128 beams on top of each other, reach 100 m or more and return hundreds of thousands to millions of points a second.
+
+Lidar isn't the only way to get points. A depth camera measures a range for every pixel and gives a **point cloud** too (Robot vision covers how). Everything in this chapter works the same with those points.
+</UnderTheHood>
+
+<DeepDive title="A beam isn't a line">
+A real laser beam spreads a little: a few milliradians of divergence is typical, so the spot is a few centimetres wide at 10 m. When the spot straddles an edge, part of it hits the near object and part hits the wall behind. The lidar may report a range somewhere in between, a **mixed pixel**: a point floating in mid-air behind every edge. Many lidars can report several echoes per pulse (first and last return), which helps with mixed pixels, rain, dust and leaves.
+
+Noise isn't constant either. It grows with range and with how little light comes back, which is why lidars also report **intensity** (echo strength). A sensor model that treats every reading as equally good is a simplification; chapter 6 of *Probabilistic Robotics* (Thrun, Burgard and Fox, 2005) builds better ones.
+</DeepDive>
+
+---
+
+## When the laser *lies*
+
+Lidar works by bouncing light off surfaces. Some surfaces don't play along.
+
+- **Glass** lets most of the light through. The beam hits whatever is behind it, so the robot sees straight through a glass wall it could drive into.
+- **Mirrors** (and polished metal) bounce the beam off somewhere else. If it comes back at all, it comes back from a reflected, phantom room.
+- **Black, matt surfaces** absorb most of the light. From far away the echo is too weak to detect, so a black sofa can look like empty space.
+- **Open space**: a beam that reaches nothing within max range never comes back.
+
+<LidarFailures />
+
+Drag the robot around. Then switch to "What the robot measured": the bottom wall carries on through the mirror into solid brick, the sofa is a hole, and the glass wall isn't there at all.
+
+<Quiz
+  question="A beam comes back with no echo. What can the robot conclude about that direction?"
+  options={["There's nothing there at all", "There's a wall exactly at max range", "Probably nothing within max range, but it can't be sure"]}
+  answer={2}
+  feedback={["Only if nothing could swallow the beam. A black surface gives no echo either.", "No echo means nothing was detected. It doesn't put anything at the max range.", null]}
+  explain="No echo is weak evidence. Mapping software often uses such beams only to mark the first few metres as free, or ignores them altogether."
+/>
+
+---
+
+## Scans on the *map*
+
+Points in the robot's frame are useful for not crashing. To build a map of the room, every scan has to be drawn in the same frame: the world frame. That's the transform from the Frames & transforms chapter: rotate each point by the robot's heading θ, then shift it by the robot's position.
+
+$$
+x_w = x + x_r\cos\theta - y_r\sin\theta, \qquad y_w = y + x_r\sin\theta + y_r\cos\theta
+$$
+
+```python exercise title="to_world(xs, ys, x, y, theta)" hint="With c = np.cos(theta) and s = np.sin(theta), return (x + c * xs - s * ys, y + s * xs + c * ys)."
+def to_world(xs, ys, x, y, theta):
+    # xs, ys: points in the robot's frame; (x, y, theta): the robot's pose in the world
+    ...
+```
+
+```python tests
+_wx, _wy = to_world(np.array([1.0]), np.array([0.0]), 0.0, 0.0, 0.0)
+assert np.allclose(_wx, [1]) and np.allclose(_wy, [0]), "with the robot at the origin facing +x, points shouldn't move"
+_wx, _wy = to_world(np.array([1.0]), np.array([0.0]), 2.0, 3.0, 0.0)
+assert np.allclose(_wx, [3]) and np.allclose(_wy, [3]), "a robot at (2, 3) should shift the point by (2, 3)"
+_wx, _wy = to_world(np.array([1.0]), np.array([0.0]), 0.0, 0.0, np.pi / 2)
+assert np.allclose(_wx, [0], atol=1e-12) and np.allclose(_wy, [1]), "facing +y (90°), a point 1 m ahead is at (0, 1)"
+_wx, _wy = to_world(np.array([1.0, 0.0]), np.array([0.0, 2.0]), 1.0, 1.0, np.pi)
+assert np.allclose(_wx, [0, 1]) and np.allclose(_wy, [1, -1]), "facing -x, ahead is -x and left is -y"
+```
+
+```python solution
+def to_world(xs, ys, x, y, theta):
+    c, s = np.cos(theta), np.sin(theta)
+    return x + c * xs - s * ys, y + s * xs + c * ys
+```
+
+Now take two scans from two different poses and put both on the room's floor plan. If the transform is right, both land on the same walls.
+
+```python run autorun title="Two scans, one room"
+fig, ax = plt.subplots()
+draw_room(ax)
+for x, y, theta in [(2.8, 2.2, 0.0), (6.0, 3.2, 2.5)]:
+    a, r = lidar_scan(x, y, theta, seed=1)
+    keep = r < 6.0                       # drop beams with no echo
+    wx, wy = to_world(*scan_to_points(a[keep], r[keep]), x, y, theta)
+    ax.scatter(wx, wy, s=5)
+    ax.plot([x], [y], "o", ms=8)
+ax.set_title("Two scans in the world frame")
+plt.show()
+```
+
+The points sit on the walls only because the poses are right. Give `to_world` a heading that's off by a few degrees and the walls double up. Keep that in mind: it's the whole problem of the last lesson in this chapter.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **lidar** measures distance by **time of flight**: half the round-trip time of a laser pulse, times the speed of light.
+- Spinning it gives a **scan**: a list of (angle, range) pairs, one per **beam**.
+- **Angular resolution** and **max range** limit what it sees; beams spread out, so small, far things slip between them.
+- Glass, mirrors, black surfaces and open space all break the "one beam, one true distance" promise.
+- $x = r\cos a$, $y = r\sin a$ turns a beam into a point in the robot's frame; the robot's pose moves it into the world.
+
+</Recap>
+
+Next: turning thousands of these points into a map that says where it's safe to drive.

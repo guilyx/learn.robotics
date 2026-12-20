@@ -1,0 +1,418 @@
+## Project: Map a *room*
+
+<Brief
+  goal="Turn 81 lidar scans, taken from known poses, into an occupancy grid of a room, and measure how good it is."
+  time="30 min"
+  skills={["Grid cells", "Bresenham lines", "Log-odds updates", "NumPy"]}
+>
+
+A robot has driven through the 8 m × 5 m room from this chapter, stopping every 25 cm to take a 120-beam lidar scan (one beam every 3°, max range 5 m, about 2 cm of noise). Its poses are known exactly. You'll write the mapper: from world coordinates to grid cells, the cells each beam crosses, the log-odds update, and finally a score against the true room.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Everything you need is already loaded:
+
+- `RES = 0.05`: each cell is 5 cm square. The grid is `NX = 160` cells wide (x) and `NY = 100` tall (y), with cell (0, 0) at the room's bottom-left corner.
+- `POSES`: 81 rows of `(x, y, theta)`. `SCANS`: 81 rows of 120 ranges. `ANGLES`: the 120 beam angles in the robot's frame.
+- `MAX_RANGE = 5.0` (a beam with no echo reports exactly this), and `L_OCC`, `L_FREE`, `L_MIN`, `L_MAX` from the occupancy-grids lesson.
+- `TRUE`: the real room as a grid, 1 where a wall or furniture covers the cell. `show(img, title)` plots a grid.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+RES = 0.05                     # metres per cell
+W, H = 8.0, 5.0                # the room, in metres
+NX, NY = 160, 100              # grid size in cells: columns (x) and rows (y)
+MAX_RANGE = 5.0                # beams with no echo report exactly this
+L_OCC = math.log(0.7 / 0.3)    # +0.85: the beam ended here
+L_FREE = math.log(0.4 / 0.6)   # -0.41: the beam passed through
+L_MIN, L_MAX = -2.0, 3.5       # clamp
+
+# Walls and furniture as rectangles (x0, y0, x1, y1), in metres
+_RECTS = np.array([
+    [0, 0, 8, 0.075], [0, 4.925, 8, 5], [0, 0, 0.075, 5], [7.925, 0, 8, 5],   # outer walls
+    [3.925, 0, 4.075, 2.775],      # partition wall
+    [1.025, 3.225, 2.275, 3.975],  # table
+    [5.525, 4.325, 7.025, 5.0],    # cabinet
+    [6.025, 1.425, 6.425, 1.825],  # pillar
+    [1.525, 0.925, 2.475, 1.375],  # crate
+])
+
+# TRUE[cy, cx] is 1 where any wall or furniture covers part of the cell
+_x0 = np.arange(NX) * RES
+_y0 = np.arange(NY) * RES
+TRUE = np.zeros((NY, NX), dtype=int)
+for _a, _b, _c, _d in _RECTS:
+    TRUE[np.ix_((_y0 < _d - 1e-9) & (_y0 + RES > _b + 1e-9), (_x0 < _c - 1e-9) & (_x0 + RES > _a + 1e-9))] = 1
+
+def _segments():
+    out = []
+    for x0, y0, x1, y1 in _RECTS:
+        c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        out += [c[i] + c[(i + 1) % 4] for i in range(4)]
+    return np.array(out)
+
+_SEGS = _segments()
+
+def _cast(x, y, world_angles):
+    """Ray casting with NumPy: distance from (x, y) to the nearest wall along each angle."""
+    d = np.stack([np.cos(world_angles), np.sin(world_angles)], 1)[:, None, :]
+    a, b = _SEGS[None, :, :2], _SEGS[None, :, 2:]
+    e, f = b - a, a - np.array([x, y])
+    den = d[..., 0] * e[..., 1] - d[..., 1] * e[..., 0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (f[..., 0] * e[..., 1] - f[..., 1] * e[..., 0]) / den
+        u = (f[..., 0] * d[..., 1] - f[..., 1] * d[..., 0]) / den
+    return np.where((np.abs(den) > 1e-12) & (t > 1e-9) & (u >= 0) & (u <= 1), t, np.inf).min(axis=1)
+
+def _route(spacing=0.25):
+    p = np.array([[0.8, 0.5], [0.7, 2.4], [2.8, 2.5], [3.3, 3.4], [4.7, 3.4], [5.0, 2.4], [5.0, 0.7],
+                  [7.3, 0.7], [7.3, 2.8], [6.0, 3.7], [4.5, 4.4], [3.0, 4.5], [0.6, 4.45], [0.5, 3.0]])
+    for _ in range(3):   # smooth the corners (Chaikin)
+        q = [p[0]]
+        for a, b in zip(p[:-1], p[1:]):
+            q += [0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b]
+        p = np.array(q + [p[-1]])
+    s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+    ss = np.arange(0, s[-1], spacing)
+    x, y = np.interp(ss, s, p[:, 0]), np.interp(ss, s, p[:, 1])
+    return np.stack([x, y, np.arctan2(np.gradient(y), np.gradient(x))], 1)
+
+ANGLES = np.linspace(-np.pi, np.pi, 120, endpoint=False)   # beam angles in the robot frame: one every 3 degrees
+POSES = _route()                                           # one (x, y, theta) per scan, known exactly
+_rng = np.random.default_rng(8)
+SCANS = np.array([np.minimum(_cast(x, y, th + ANGLES) + _rng.normal(0, 0.02, len(ANGLES)), MAX_RANGE)
+                  for x, y, th in POSES])                  # one row of 120 ranges per pose
+
+def show(img, title, ax=None):
+    """Plot a grid of probabilities (0 white, 1 black) the right way up, in metres."""
+    ax = ax or plt.gca()
+    ax.imshow(img, origin="lower", extent=[0, W, 0, H], cmap="gray_r", vmin=0, vmax=1, interpolation="nearest")
+    ax.set_title(title)
+    ax.set_xlabel("x (m)")
+```
+
+---
+
+<Milestone n={1} title="From metres to cells" />
+
+The grid is a NumPy array, so you index it with whole numbers. A world point (x, y) in metres lies in cell column `cx = floor(x / RES)` and row `cy = floor(y / RES)`. Going back, a cell's centre is half a cell further on: `((cx + 0.5) * RES, (cy + 0.5) * RES)`.
+
+One trap: NumPy arrays are indexed row first, so the cell at column `cx`, row `cy` is `grid[cy, cx]`. Every function here passes cells around as `(cx, cy)` and only flips them when it touches the array.
+
+```python exercise title="world_to_cell(x, y) and cell_centre(cx, cy)" hint="world_to_cell: return int(x // RES), int(y // RES). cell_centre: return (cx + 0.5) * RES, (cy + 0.5) * RES."
+def world_to_cell(x, y):
+    # return (cx, cy) as whole numbers (int)
+    ...
+
+def cell_centre(cx, cy):
+    # return (x, y) in metres: the centre of the cell
+    ...
+```
+
+```python tests
+assert world_to_cell(0.07, 0.12) == (1, 2), "(0.07 m, 0.12 m) is in column 1, row 2"
+assert world_to_cell(2.81, 2.21) == (56, 44), "2.81 / 0.05 = 56.2 and 2.21 / 0.05 = 44.2, so cell (56, 44)"
+assert world_to_cell(7.99, 4.99) == (159, 99), "the top-right corner is cell (159, 99)"
+_c = world_to_cell(1.23, 3.21)
+assert all(isinstance(v, int) for v in _c), f"return plain ints so they work as indices, got {_c}"
+_x, _y = cell_centre(0, 0)
+assert abs(_x - 0.025) < 1e-12 and abs(_y - 0.025) < 1e-12, "cell (0, 0)'s centre is at (0.025, 0.025)"
+assert world_to_cell(*cell_centre(37, 81)) == (37, 81), "a cell's centre should be inside that cell"
+```
+
+```python solution
+def world_to_cell(x, y):
+    return int(x // RES), int(y // RES)
+
+def cell_centre(cx, cy):
+    return (cx + 0.5) * RES, (cy + 0.5) * RES
+```
+
+---
+
+<Milestone n={2} title="Walk the beam" />
+
+A beam runs from the robot's cell to the cell where it ended. You need every cell in between. **Bresenham's algorithm** steps along the line one cell at a time, keeping an integer `err` that says whether the next step should also move sideways:
+
+```python
+dx, dy = abs(x1 - x0), -abs(y1 - y0)      # note: dy is negative
+sx = 1 if x0 < x1 else -1                 # which way to step in x
+sy = 1 if y0 < y1 else -1                 # and in y
+err = dx + dy
+loop:
+    add (x0, y0) to the list
+    stop if (x0, y0) is the end cell
+    e2 = 2 * err
+    if e2 >= dy: err += dy; x0 += sx      # step in x
+    if e2 <= dx: err += dx; y0 += sy      # step in y
+```
+
+```python exercise title="bresenham(x0, y0, x1, y1)" hint="Follow the pseudocode with a while True: loop. Append (x0, y0) first, then return the list when x0 == x1 and y0 == y1."
+def bresenham(x0, y0, x1, y1):
+    # return the list of cells (cx, cy) from (x0, y0) to (x1, y1), both ends included
+    ...
+```
+
+```python tests
+assert bresenham(0, 0, 3, 0) == [(0, 0), (1, 0), (2, 0), (3, 0)], "a horizontal line should visit every cell along x"
+assert bresenham(2, 5, 2, 2) == [(2, 5), (2, 4), (2, 3), (2, 2)], "a vertical line going down should visit every cell along y"
+assert bresenham(0, 0, 3, 3) == [(0, 0), (1, 1), (2, 2), (3, 3)], "a 45° line should step diagonally"
+assert bresenham(3, 3, 3, 3) == [(3, 3)], "a line from a cell to itself is only that cell"
+for _a, _b in [((0, 0), (5, 2)), ((4, 1), (-2, -3)), ((1, 7), (3, -4))]:
+    _c = bresenham(*_a, *_b)
+    assert _c[0] == _a and _c[-1] == _b, f"the line from {_a} to {_b} should start and end at those cells"
+    assert len(_c) == max(abs(_b[0] - _a[0]), abs(_b[1] - _a[1])) + 1, f"from {_a} to {_b}: one cell per step along the longer axis"
+    assert all(abs(p[0] - q[0]) <= 1 and abs(p[1] - q[1]) <= 1 for p, q in zip(_c, _c[1:])), f"from {_a} to {_b}: each cell should touch the one before"
+```
+
+```python solution
+def bresenham(x0, y0, x1, y1):
+    cells = []
+    dx, dy = abs(x1 - x0), -abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx + dy
+    while True:
+        cells.append((x0, y0))
+        if x0 == x1 and y0 == y1:
+            return cells
+        e2 = 2 * err
+        if e2 >= dy:
+            err += dy
+            x0 += sx
+        if e2 <= dx:
+            err += dx
+            y0 += sy
+```
+
+---
+
+<Milestone n={3} title="One beam" />
+
+Now the inverse sensor model from the occupancy-grids lesson, for one beam fired from (x, y) at world angle `angle` that measured range `r`:
+
+1. Find the start cell (the robot) and the end cell (the end of the beam).
+2. Walk the cells between them with `bresenham`.
+3. Every cell but the last: add `L_FREE`. The last cell: add `L_OCC`. Clamp to `[L_MIN, L_MAX]`.
+4. If `r >= MAX_RANGE` there was no echo: the last cell is free too, and nothing is occupied.
+
+Skip cells that fall outside the grid. The grid holds log-odds, starting at 0.
+
+```python exercise title="update_beam(grid, x, y, angle, r)" hint="end = world_to_cell(x + r * math.cos(angle), y + r * math.sin(angle)). Loop with enumerate over bresenham(*start, *end); skip cells outside 0 <= cx < NX, 0 <= cy < NY; the last cell gets min(L_MAX, grid[cy, cx] + L_OCC) only if r < MAX_RANGE, every other cell gets max(L_MIN, grid[cy, cx] + L_FREE)."
+def update_beam(grid, x, y, angle, r):
+    # change grid (log-odds, indexed grid[cy, cx]) in place; return nothing
+    ...
+```
+
+```python tests
+_g = np.zeros((NY, NX))
+update_beam(_g, 0.52, 0.52, 0.0, 0.5)
+assert abs(_g[10, 20] - L_OCC) < 1e-9, "a 0.5 m beam along +x from cell (10, 10) should end in cell (20, 10) and mark it occupied (grid[10, 20])"
+assert np.allclose(_g[10, 10:20], L_FREE), "cells (10, 10) to (19, 10) should each get L_FREE (remember grid[cy, cx])"
+assert np.count_nonzero(_g) == 11, f"only the 11 cells on the beam should change, but {np.count_nonzero(_g)} did"
+_g[10, 20] = 3.3
+update_beam(_g, 0.52, 0.52, 0.0, 0.5)
+assert _g[10, 20] == L_MAX, "clamp at L_MAX: 3.3 + 0.85 should become 3.5"
+for _ in range(5):
+    update_beam(_g, 0.52, 0.52, 0.0, 0.5)
+assert _g[10, 12] == L_MIN, "clamp at L_MIN: seven pass-throughs should stop at -2"
+_g = np.zeros((NY, NX))
+update_beam(_g, 0.52, 0.52, math.pi / 2, MAX_RANGE)
+assert (_g > 0).sum() == 0, "a beam at MAX_RANGE had no echo: it shouldn't mark anything occupied"
+assert abs(_g[99, 10] - L_FREE) < 1e-9 and abs(_g[10, 10] - L_FREE) < 1e-9, "a no-echo beam should mark its whole length (inside the grid) free"
+```
+
+```python solution
+def update_beam(grid, x, y, angle, r):
+    start = world_to_cell(x, y)
+    end = world_to_cell(x + r * math.cos(angle), y + r * math.sin(angle))
+    cells = bresenham(*start, *end)
+    hit = r < MAX_RANGE
+    for i, (cx, cy) in enumerate(cells):
+        if not (0 <= cx < NX and 0 <= cy < NY):
+            continue
+        if hit and i == len(cells) - 1:
+            grid[cy, cx] = min(L_MAX, grid[cy, cx] + L_OCC)
+        else:
+            grid[cy, cx] = max(L_MIN, grid[cy, cx] + L_FREE)
+```
+
+---
+
+<Milestone n={4} title="One scan" />
+
+A scan is 120 beams from one pose. Beam `i` was fired at angle `ANGLES[i]` in the robot's frame, so in the world it points at `theta + ANGLES[i]`.
+
+```python exercise title="update_scan(grid, pose, ranges)" hint="x, y, theta = pose, then for a, r in zip(ANGLES, ranges): update_beam(grid, x, y, theta + a, r)."
+def update_scan(grid, pose, ranges):
+    # pose = (x, y, theta); ranges: one per beam angle in ANGLES
+    ...
+```
+
+```python tests
+_g1 = np.zeros((NY, NX))
+update_scan(_g1, POSES[0], SCANS[0])
+_g2 = np.zeros((NY, NX))
+for _a, _r in zip(ANGLES, SCANS[0]):
+    update_beam(_g2, POSES[0][0], POSES[0][1], POSES[0][2] + _a, _r)
+assert np.allclose(_g1, _g2), "update_scan should call update_beam once per beam, at angle theta + ANGLES[i]"
+assert (_g1 > 0).sum() > 50, "one scan should mark plenty of cells occupied"
+```
+
+```python solution
+def update_scan(grid, pose, ranges):
+    x, y, theta = pose
+    for a, r in zip(ANGLES, ranges):
+        update_beam(grid, x, y, theta + a, r)
+```
+
+```python run autorun title="The first scan"
+grid = np.zeros((NY, NX))
+update_scan(grid, POSES[0], SCANS[0])
+show(1 - 1 / (1 + np.exp(grid)), "after one scan (log-odds turned into probability)")
+plt.plot(POSES[0][0], POSES[0][1], "o", ms=6)
+plt.show()
+```
+
+One scan from the bottom-left corner: a fan of free space, a rim of occupied cells, and everything the beams didn't reach still grey.
+
+---
+
+<Milestone n={5} title="Every scan" />
+
+Now all 81 of them. Start from a fresh grid of zeros (unknown) each time `build_map` is called, so calling it twice gives the same map.
+
+```python exercise title="build_map(poses, scans)" hint="grid = np.zeros((NY, NX)); for pose, ranges in zip(poses, scans): update_scan(grid, pose, ranges); return grid."
+def build_map(poses, scans):
+    # return a new (NY, NX) log-odds grid built from every scan
+    ...
+```
+
+```python tests
+_g = build_map(POSES[:3], SCANS[:3])
+assert _g.shape == (NY, NX), f"the grid should be NY x NX = (100, 160), got {_g.shape}"
+_ref = np.zeros((NY, NX))
+for _p, _s in zip(POSES[:3], SCANS[:3]):
+    update_scan(_ref, _p, _s)
+assert np.allclose(_g, _ref), "build_map should apply update_scan for every pose, in order"
+assert np.allclose(build_map(POSES[:3], SCANS[:3]), _g), "start from a fresh grid every call"
+```
+
+```python solution
+def build_map(poses, scans):
+    grid = np.zeros((NY, NX))
+    for pose, ranges in zip(poses, scans):
+        update_scan(grid, pose, ranges)
+    return grid
+```
+
+```python run autorun title="The whole map"
+import time
+t0 = time.time()
+grid = build_map(POSES, SCANS)
+print(f"{len(POSES)} scans, {len(POSES) * len(ANGLES)} beams, mapped in {time.time() - t0:.2f} s")
+show(1 - 1 / (1 + np.exp(grid)), "occupancy grid")
+plt.plot(POSES[:, 0], POSES[:, 1], linewidth=1)
+plt.show()
+```
+
+That's nearly 10,000 beams. The walls and furniture show up as dark outlines; their insides stay grey, because no beam ever gets in there.
+
+---
+
+<Milestone n={6} title="Black, white and grey" />
+
+A planner wants a verdict per cell, not a probability. Turn each cell's log-odds into a probability, then call it **occupied** (1) if p ≥ 0.65, **free** (0) if p ≤ 0.35, and **unknown** (−1) in between.
+
+```python exercise title="classify(grid)" hint="p = 1 - 1 / (1 + np.exp(grid)); out = np.full(grid.shape, -1); out[p >= 0.65] = 1; out[p <= 0.35] = 0; return out."
+def classify(grid):
+    # return an int array the same shape as grid: 1 occupied, 0 free, -1 unknown
+    ...
+```
+
+```python tests
+_c = classify(np.array([[0.0, 3.5, -2.0, 0.85, -0.41, -0.81]]))
+assert _c.shape == (1, 6), "keep the grid's shape"
+assert list(_c[0]) == [-1, 1, 0, 1, -1, 0], f"expected [-1, 1, 0, 1, -1, 0] (one hit is enough for occupied, it takes two pass-throughs for free), got {list(_c[0])}"
+```
+
+```python solution
+def classify(grid):
+    p = 1 - 1 / (1 + np.exp(grid))
+    out = np.full(grid.shape, -1)
+    out[p >= 0.65] = 1
+    out[p <= 0.35] = 0
+    return out
+```
+
+```python run autorun title="Your map next to the real room"
+cls = classify(grid)
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.4))
+show(np.where(cls == -1, 0.5, cls), "your map (grey = unknown)", axes[0])
+show(TRUE, "the real room", axes[1])
+plt.show()
+```
+
+---
+
+<Milestone n={7} title="How good is it?" />
+
+Last step: compare cell by cell with the true room. Unknown never matches the truth, so it counts as not right.
+
+```python exercise title="score(classified, truth)" hint="return float(np.mean(classified == truth))."
+def score(classified, truth):
+    # the fraction of cells (0 to 1) where classified equals truth
+    ...
+```
+
+```python tests
+assert abs(score(np.array([[1, 0], [-1, 1]]), np.array([[1, 0], [0, 0]])) - 0.5) < 1e-12, "2 of these 4 cells match, so the score is 0.5"
+assert score(TRUE, TRUE) == 1.0, "a perfect map should score 1"
+assert isinstance(score(TRUE, TRUE), float), "return a plain float"
+```
+
+```python solution
+def score(classified, truth):
+    return float(np.mean(classified == truth))
+```
+
+```python run autorun title="The scorecard"
+known = cls != -1
+print(f"cells classified correctly:      {score(cls, TRUE):.1%}")
+print(f"cells the map has an opinion on: {known.mean():.1%}")
+print(f"  ...of which right:             {np.mean(cls[known] == TRUE[known]):.1%}")
+print(f"unknown cells inside walls and furniture: {np.sum(~known & (TRUE == 1))} of {np.sum(~known)}")
+```
+
+About 93% of the cells are right, and almost all the rest are unknown rather than wrong: of the cells your map has an opinion on, 99.9% match the room. Of the 1,151 unknown cells, 1,121 are inside walls and furniture, where no laser can reach. A map can only know what its sensor can see.
+
+---
+
+## You built a *mapper*
+
+You took raw lidar ranges and known poses and turned them into an occupancy grid: the same pipeline, at heart, as the mapping half of every 2D SLAM system.
+
+<Recap>
+
+- `world_to_cell` and `cell_centre` move between metres and grid cells. Arrays are indexed `grid[cy, cx]`.
+- `bresenham` lists the cells a beam crosses, with integer steps only.
+- `update_beam` is the inverse sensor model in log-odds: free along the beam, occupied at the end, nothing for a beam with no echo, everything clamped.
+- `build_map` repeats it for every beam of every scan, and `classify` turns log-odds into free, occupied and unknown.
+- The map was 99.9% right where it had an opinion. Unknown isn't wrong: it's honest.
+
+</Recap>
+
+<Stretch>
+
+- Give the robot drifting odometry: add `0.004 * k` radians to the heading of pose `k` before mapping. Watch the walls smear, and compare the score.
+- Try `RES = 0.1` (and halve `NX`, `NY`). It's faster; what happens to the score and to the thin partition wall?
+- Ignore beams with no echo instead of marking them free. How much of the room goes unmapped?
+- Set `L_MIN, L_MAX = -100, 100` (no clamp). Does the final map change? Where would it matter?
+- Replace `bresenham` with the Amanatides–Woo traversal, which visits every cell the beam touches. Do any cells change?
+
+</Stretch>
+
+Next chapter: with a map in hand, the robot can plan a route through it.

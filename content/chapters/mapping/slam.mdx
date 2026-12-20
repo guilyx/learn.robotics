@@ -1,0 +1,243 @@
+## Chicken and *egg*
+
+In the last lesson the robot knew exactly where it was for every scan. That made mapping easy: put each beam down in the right place and add up the evidence.
+
+In the Localization chapter it was the other way round. The robot had a map and used it to work out where it was.
+
+A robot switched on in a building it has never seen has neither. To build a map it needs to know its pose. To know its pose it needs a map. Doing both at once is called **SLAM**: **simultaneous localization and mapping**.
+
+<KeyIdea>
+Mapping needs the pose, localization needs the map. *SLAM* estimates both together.
+</KeyIdea>
+
+<Quiz
+  question="Which of these robots needs SLAM?"
+  options={["A robot vacuum on its first run in a new flat", "A warehouse robot that reads QR codes stuck to the floor at surveyed positions", "A factory arm bolted to the floor", "A delivery robot given an accurate map of the building"]}
+  answer={0}
+  feedback={[null, "The codes' positions are known in advance: they are the map. It only needs to localize.", "It's bolted down, so it always knows where its base is, and it doesn't drive anywhere.", "With an accurate map it only needs to localize, as in the Localization chapter."]}
+  explain="The vacuum has no map and no reliable pose. It has to build the map while working out where it is in it."
+/>
+
+---
+
+## Drawing with *drift*
+
+The obvious first try: take the pose from odometry (the wheel-turn counting from Forward kinematics) and draw each scan where odometry says the robot is.
+
+Odometry drifts. Every step adds a small error, and the errors pile up. Heading errors do the most damage, because a lidar sees things metres away: turn the whole scan by a small angle and the far points swing a long way.
+
+<Predict
+  question="The robot's heading estimate is 2° off. A wall 10 m in front of it gets drawn how far from where it really is?"
+  min={0}
+  max={100}
+  step={1}
+  unit=" cm"
+  answer={35}
+  tolerance={5}
+  explain="About 35 cm. 2° is 0.035 radians, and 10 m × 0.035 ≈ 0.35 m. A heading error you'd never notice by eye moves far walls by a hand's width or more."
+/>
+
+<SlamLoop closable={false} />
+
+Drive one lap round the block. This robot's odometry thinks it's always turning very slightly left, as if one wheel were a little bigger than the other. By the end of the 17.6 m lap it believes it's 72 cm and 20° from where it really is. Every scan is drawn from the orange path, so the walls it saw at the start and the same walls seen at the end don't line up. The **map blur** readout is the average distance between where the map puts each point and where it should be: 53 cm.
+
+Set the drift to none and the map is perfect. Set it to ×2 and the robot ends 1.33 m and 40° out.
+
+---
+
+## I've been here *before*
+
+The fix is to notice when you're somewhere you've already been. At the end of the lap, the robot's scan looks almost exactly like the scan it took at the start. Lining the two scans up tells it exactly how its pose now relates to its pose then, however wrong its odometry is. This is called a **loop closure**.
+
+<SlamLoop />
+
+Drive the lap again, then press "Close the loop". The end of the orange path jumps onto the start, every pose along the way moves its share, and the map snaps into shape: the blur drops from 53 cm to 4 cm. What's left comes from the random part of the drift, which a single loop closure can't see.
+
+This visual cheats in one way: the robot is told exactly where it is when it gets back. A real robot gets that from matching scans, which has a small error of its own.
+
+<Analogy title="Walking round the block at night">
+You walk round a block in the dark, counting steps. Back at your own front door, your count says you should still be 20 m away. You know you're home, because you recognise the door. So your count was off, and not only on the last street: each street was probably a little shorter than you counted. You'd fix your memory of the whole walk, not only the last step.
+</Analogy>
+
+<UnderTheHood title="Recognising a place: scan matching">
+To compare two scans, slide and rotate one until its points line up with the other. **ICP** (iterative closest point, Besl and McKay, 1992) does it by repetition: pair each point with the nearest point in the other scan, find the rotation and shift that best line up those pairs, apply it, repeat until nothing moves. Grid-based matchers instead score every candidate pose on a small grid of possible shifts and turns and keep the best (Olson's correlative scan matching, 2009), which is slower but doesn't get stuck when the starting guess is poor.
+
+The answer is a relative pose, "you're 0.6 m left of and 20° turned from where you were at the start", plus how confident the match is.
+</UnderTheHood>
+
+---
+
+## Spread the *blame*
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+def wrap(a):
+    """Wrap an angle (radians) to [-pi, pi)."""
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+def _loop_path(step=0.3):
+    # a 6 m x 3.4 m rounded rectangle, driven anticlockwise from (2.6, 0.8)
+    x0, x1, y0, y1, r = 1.0, 7.0, 0.8, 4.2, 0.7
+    pts = [(2.6, y0)]
+    corners = [((x1 - r, y0), (x1 - r, y0 + r), -np.pi / 2), ((x1, y1 - r), (x1 - r, y1 - r), 0.0),
+               ((x0 + r, y1), (x0 + r, y1 - r), np.pi / 2), ((x0, y0 + r), (x0 + r, y0 + r), np.pi)]
+    for start, (cx, cy), a0 in corners:
+        pts.append(start)
+        a = a0 + np.linspace(0, np.pi / 2, 13)[1:]
+        pts += list(zip(cx + r * np.cos(a), cy + r * np.sin(a)))
+    pts.append((2.6, y0))
+    p = np.array(pts)
+    s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+    ss = np.linspace(0, s[-1], int(round(s[-1] / step)) + 1)
+    x, y = np.interp(ss, s, p[:, 0]), np.interp(ss, s, p[:, 1])
+    gx, gy = np.gradient(x), np.gradient(y)
+    gx[0] = gx[-1] = 1.0
+    gy[0] = gy[-1] = 0.0          # start and end facing +x
+    return x, y, np.unwrap(np.arctan2(gy, gx))
+
+true_x, true_y, true_theta = _loop_path()
+_rng = np.random.default_rng(3)
+
+# Odometry: each step's motion in the robot's own frame as the wheels measured it, and each turn.
+_c, _s = np.cos(true_theta[:-1]), np.sin(true_theta[:-1])
+_dx, _dy = np.diff(true_x), np.diff(true_y)
+steps = np.stack([_c * _dx + _s * _dy, -_s * _dx + _c * _dy], 1) * (1 + _rng.normal(0, 0.01, (len(_dx), 1)))
+turns = np.diff(true_theta) + 0.02 * np.hypot(_dx, _dy) + _rng.normal(0, 0.003, len(_dx))   # creeps left
+
+def chain(thetas):
+    """Rebuild x, y from the odometry steps, using the given heading at each pose."""
+    x, y = [true_x[0]], [true_y[0]]
+    for (fx, fy), th in zip(steps, thetas[:-1]):
+        x.append(x[-1] + np.cos(th) * fx - np.sin(th) * fy)
+        y.append(y[-1] + np.sin(th) * fx + np.cos(th) * fy)
+    return np.array(x), np.array(y)
+
+odo_theta = true_theta[0] + np.concatenate([[0], np.cumsum(turns)])
+odo_x, odo_y = chain(odo_theta)
+```
+
+Where did the 72 cm come from? A little from every step. So the correction shouldn't all go on the last pose. It's spread along the loop: the first pose doesn't move, the last pose moves the whole way, and pose k out of n moves k/n of the way.
+
+The visual does this in two passes, and it's a simplification of what real systems do. First it spreads the heading error. Then it rebuilds the path from the odometry steps with the corrected headings, and spreads whatever position error is left.
+
+```python exercise title="spread(values, error)" hint="With n = len(values) - 1, pose k moves by k / n of the error: return values - np.arange(n + 1) / n * error."
+def spread(values, error):
+    # values: one number per pose, poses 0..n. error: how far off the last one is.
+    # return a new array where pose k has had k/n of the error taken off
+    ...
+```
+
+```python tests
+assert np.allclose(spread(np.array([0.0, 1, 2, 3, 4]), 4), [0, 0, 0, 0, 0]), "a straight-line drift of 1 per pose should be removed completely"
+_s = spread(np.array([5.0, 5.0, 5.0]), 1.0)
+assert np.allclose(_s, [5, 4.5, 4]), "the middle pose should move half the error, the last the whole error"
+assert np.allclose(spread([2.0, 2.0], -1.0), [2, 3]), "it should work on lists too, and with negative errors"
+assert np.isclose(spread(np.arange(10.0), 3.0)[0], 0.0), "the first pose shouldn't move"
+```
+
+```python solution
+def spread(values, error):
+    values = np.asarray(values, dtype=float)
+    n = len(values) - 1
+    return values - np.arange(n + 1) / n * error
+```
+
+Now close the loop on a simulated lap. The arrays `odo_x`, `odo_y`, `odo_theta` hold the odometry poses; `true_x`, `true_y` the truth (only to measure the result); `chain(thetas)` rebuilds a path from the odometry steps using whatever headings you give it.
+
+```python run autorun title="Close the loop on one lap"
+e_theta = wrap(odo_theta[-1] - true_theta[0])   # back at the start: you should face the way you started
+print(f"after one lap, odometry is {np.hypot(odo_x[-1] - true_x[0], odo_y[-1] - true_y[0]):.2f} m "
+      f"and {np.degrees(e_theta):.1f} degrees from the start")
+
+theta_fixed = spread(odo_theta, e_theta)         # 1. spread the heading error
+x_mid, y_mid = chain(theta_fixed)                # 2. rebuild the path with those headings
+x_fixed = spread(x_mid, x_mid[-1] - true_x[0])   # 3. spread the position error that's left
+y_fixed = spread(y_mid, y_mid[-1] - true_y[0])
+
+before = np.hypot(odo_x - true_x, odo_y - true_y)
+after = np.hypot(x_fixed - true_x, y_fixed - true_y)
+print(f"average pose error: {before.mean():.2f} m before, {after.mean():.2f} m after")
+
+plt.plot(true_x, true_y, "--", label="truth")
+plt.plot(odo_x, odo_y, label="odometry")
+plt.plot(x_fixed, y_fixed, label="loop closed")
+plt.axis("equal")
+plt.legend()
+plt.show()
+```
+
+The order matters. Spread only the position error and the average error goes from 0.46 m to 0.48 m: no better at all, because a heading error bends the whole path, and sliding a bent path doesn't straighten it.
+
+```python run title="Spreading only the position error"
+xp = spread(odo_x, odo_x[-1] - true_x[0])
+yp = spread(odo_y, odo_y[-1] - true_y[0])
+print(f"position only: {np.hypot(xp - true_x, yp - true_y).mean():.2f} m average error")
+```
+
+---
+
+## Springs and *graphs*
+
+Real SLAM systems don't spread errors by a fixed rule. They build a **pose graph**:
+
+- Each pose the robot passed through is a **node**.
+- Each odometry step is an **edge** between two neighbouring nodes: "this pose is about 0.3 m ahead of that one, turned by this much".
+- Each loop closure is one more edge, between two poses far apart in time: "these two are the same place".
+
+Think of each edge as a spring whose rest length is what was measured. Odometry springs are a bit stretchy, because odometry drifts. A confident loop closure is a stiff spring. Pin the first pose down and let go: the chain relaxes until the strain is shared out, most of it taken by the stretchiest springs. Finding that relaxed shape is a least-squares problem, and solving it is called **pose graph optimisation**.
+
+For one loop, with every step trusted equally, the loop closure trusted completely and headings ignored, the least-squares answer is exactly the even spread you wrote above. Real graphs have many loops, edges trusted by different amounts, and headings that make it nonlinear, so they need an iterative solver. The idea is the same.
+
+<DeepDive title="Filters versus graphs">
+**EKF-SLAM**, the classic approach from the late 1980s and 1990s, puts the robot's pose and the position of every landmark into one big state vector with one big covariance matrix, and runs the extended Kalman filter (the nonlinear version of the filter in Noise & the Kalman filter). Seeing an old landmark again is a loop closure for free: the update pulls the robot and every correlated landmark into line. The catches: the covariance matrix has a row and a column for every number in the state, so each update costs time that grows with the square of the number of landmarks; and every linearisation is baked in and can never be revisited.
+
+**FastSLAM** (Montemerlo, Thrun and others, 2002) splits the problem: a particle filter over robot paths, as in Localization, where each particle carries its own map. **GMapping** (Grisetti, Stachniss and Burgard, 2007) does the same with occupancy grids and was the standard 2D mapper in ROS for years.
+
+**Graph SLAM** keeps every pose as a node and every measurement as an edge, then solves for all the poses at once by nonlinear least squares (Lu and Milios did this for laser scans in 1997). Because it can re-linearise and re-solve whenever new edges arrive, early mistakes aren't locked in. Sparse solvers such as g2o, GTSAM and Ceres, and incremental ones like iSAM2, make this fast enough to run live. Nearly every modern SLAM system is graph-based.
+</DeepDive>
+
+---
+
+## When closures go *wrong*
+
+A loop closure is a strong claim: "these two places are the same". If it's wrong, the optimiser obediently bends the map to make it true, and a wrong closure does far more damage than drift ever did.
+
+Wrong closures come from places that look alike: identical office corridors, rows of shelves, the same lobby on every floor. This is called **perceptual aliasing**. SLAM systems defend against it by demanding several matching scans in a row, checking that a closure agrees with the other edges, and using robust solvers that can switch off a closure that fights everything else.
+
+<Quiz
+  question="Two warehouse aisles look identical. In aisle 7, the robot wrongly decides it's back in aisle 3 and adds a loop closure. What happens if the optimiser trusts it?"
+  options={["Nothing much: one bad edge is averaged out by all the good ones", "The map is bent to put aisle 7 on top of aisle 3, distorting everything in between", "Only the robot's current pose is wrong; the map is unaffected"]}
+  answer={1}
+  feedback={["A loop closure is usually a stiff spring. The optimiser bends everything else to satisfy it.", null, "The optimiser moves every pose in the graph, so every scan drawn from them moves too."]}
+  explain="A trusted closure pulls the two places together and drags the poses between them along. That's why real systems check closures carefully before trusting them."
+/>
+
+SLAM is everywhere now. Robot vacuums map a flat on their first run. Warehouse and hospital robots map their buildings once and then localize in that map. Phone AR apps track the phone with closely related camera-and-motion-sensor methods.
+
+<DeepDive title="SLAM systems you'll meet">
+- **Cartographer** (Google, 2016) builds 2D or 3D lidar maps from small submaps and finds loop closures with a fast branch-and-bound scan matcher.
+- **slam_toolbox** is the default 2D mapper in ROS 2's navigation stack.
+- **LOAM** (Zhang and Singh, 2014) and descendants such as **LIO-SAM** (2020) do 3D lidar SLAM by matching edge and plane features, the later ones fusing an IMU.
+- **ORB-SLAM** (Mur-Artal and others, 2015; ORB-SLAM3 in 2021) does visual SLAM: it tracks image features between camera frames and recognises revisited places with a bag-of-words index of those features.
+- Robust back ends such as **switchable constraints** (Sünderhauf and Protzel, 2012) let the optimiser decide a loop closure is wrong and switch it off.
+
+A good starting point for the field is the two-part tutorial by Durrant-Whyte and Bailey (2006), and for where it's heading, "Past, Present, and Future of Simultaneous Localization and Mapping" by Cadena and others (2016).
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **SLAM** builds a map and localizes in it at the same time, because each needs the other.
+- Mapping from odometry alone smears the map: small **heading** errors swing far-away points a long way.
+- A **loop closure** (recognising a place you've been) tells the robot how wrong its pose has become.
+- The fix is spread back along the path. A **pose graph** does this properly: poses are nodes, measurements are springs, and least squares finds the relaxed shape.
+- A wrong loop closure wrecks the map, so real systems check them carefully.
+
+</Recap>
+
+Next: the project. You'll build an occupancy grid of a room from lidar scans, the way the first half of every mapper does it.
