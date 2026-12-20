@@ -1,0 +1,316 @@
+## Grids get *huge*
+
+A grid works well for a robot on a floor: two numbers, x and y, say where it is. Now plan for a robot arm. Where an arm is depends on all of its joint angles, so a single pose of a six-joint arm is a list of six numbers, and the planner has to search over all six at once.
+
+Make a grid out of that, with 100 steps per joint (one every 3.6°). Run this to count the cells.
+
+```python run title="How many cells?"
+for joints in [2, 3, 4, 6, 7]:
+    cells = 100 ** joints
+    seconds = cells / 1e6          # visiting a million cells a second
+    print(f"{joints} joints: {cells:.0e} cells, {seconds:>15,.2f} s to visit each one once")
+```
+
+Two joints: ten thousand cells, nothing. Six joints: a trillion cells, and nearly 12 days to visit each of them once at a million cells a second. And that's before you check whether each pose hits anything. Every extra joint multiplies the work by 100. This is the **curse of dimensionality**, and it rules out grids for arms, legged robots and anything else with many joints.
+
+<DeepDive title="Configuration space: every pose is a point">
+A robot's **configuration** is the list of numbers that pins down its whole pose: $(x, y)$ for a point robot on a floor, $(x, y, \theta)$ for a wheeled robot, $(\theta_1, \dots, \theta_6)$ for a six-joint arm. The set of all configurations is the **configuration space**, or **C-space**. Planning is finding a curve through C-space that avoids the configurations where the robot hits something.
+
+Here's a two-joint arm, seen from above. On the right, every pose of the arm is one point: shoulder angle across, elbow angle up. The crimson region is every pose that touches the obstacle.
+
+<CSpaceArm />
+
+Drag the point on the right and watch the arm. Drag the obstacle and watch its C-space shadow change shape. A small round obstacle becomes a large, curved band, because many different arm poses touch it. Note also that the edges wrap round: θ1 = 180° and θ1 = −180° are the same pose, so this C-space is really a torus.
+
+Nobody computes that crimson region in six dimensions. Sampling planners never need it: they only ask "does this one pose collide?", which is easy to answer by placing the robot's geometry there and checking.
+</DeepDive>
+
+---
+
+## Grow a *tree*
+
+**Sampling-based planners** skip the grid. They try random poses, keep the ones that work, and connect them up. The most famous is the **rapidly-exploring random tree**, or **RRT**. It grows a tree from the robot's start:
+
+1. Pick a random point anywhere in the space: a **sample**.
+2. Find the tree's **nearest** node to that sample.
+3. Take one step, of a fixed length, from that node towards the sample.
+4. If that step doesn't hit anything, add the new point to the tree, with the nearest node as its parent.
+5. Repeat until a new node is close enough to the goal to connect to it.
+
+Then follow the parent links back from the goal, exactly like BFS's arrows.
+
+<RRTGrow />
+
+Press "Grow once" a few times and read each iteration: the blue cross is the sample, the dashed line points from the nearest node to it, and the new orange node sits one step along. Steps that would hit a wall turn crimson and are thrown away. Then press Run. With these settings the tree reaches the goal after 207 iterations, with 140 nodes, and the path it finds is 17.1 m long.
+
+<KeyIdea>
+RRT doesn't divide space into cells. It throws random points and grows a *tree* towards them, one collision-free step at a time.
+</KeyIdea>
+
+---
+
+## Why random *works*
+
+Random points sound wasteful, but they have a useful bias. Each sample pulls on whichever node is nearest to it, and the nodes on the edge of the tree, facing big empty areas, are nearest to the most space. So the tree is pulled outwards into unexplored areas much more often than it is pulled into places it already covers. That's the "rapidly exploring" in the name.
+
+<Quiz
+  question="On the visual's room, you raise the step size from 0.5 m to 1.5 m. Averaged over 200 random trees, what happens?"
+  options={["It reaches the goal in fewer iterations: about 200 instead of about 470", "It needs more iterations, because big steps keep hitting walls", "Its paths get shorter, because each step covers more ground"]}
+  answer={0}
+  feedback={[null, "More of its steps do get blocked (40% instead of 33%), but each one that succeeds covers three times the ground.", "They get slightly longer, 19.8 m instead of 18.9 m on average: big steps zigzag more."]}
+  explain="Bigger steps cross open space faster, so the goal is reached in fewer iterations. The price is jerkier paths and more blocked steps near walls. Through narrow gaps, small steps are often the only ones that fit."
+/>
+
+Two more properties make RRT the standard tool:
+
+- It only ever asks "is this step collision-free?". That works the same for a point in a room and for a six-joint arm among shelves.
+- It is **probabilistically complete**: if a path exists, the chance of finding it goes to 1 as you keep sampling. It can't prove that no path exists, though, and narrow passages, where only a sliver of samples lead through, can take a very long time.
+
+<UnderTheHood title="What real RRTs add">
+**Goal bias.** Most implementations use the goal itself as the sample some of the time, often 5–10%. That pulls the tree towards the goal once it's in sight. The visual above doesn't, so you can see plain RRT.
+
+**Nearest-neighbour search.** Checking every node is fine for a few thousand nodes. Bigger trees store nodes in a **k-d tree**, which finds the nearest one in about $O(\log n)$ time.
+
+**Collision checking** is where the time goes. Each check places the robot's 3D model at a pose and tests it against the scene, usually with simplified shapes (boxes, capsules, convex hulls) in a library such as FCL. A step is checked at several poses along it, spaced closer than the thinnest obstacle.
+
+**RRT-Connect** grows two trees, one from the start and one from the goal, and tries to join them every iteration. For arms it is usually much faster, and it's the default planner in MoveIt, a widely used framework for planning arm motions.
+</UnderTheHood>
+
+---
+
+## RRT *in code*
+
+Here's the room from the visual, in metres, with the same four obstacles. A function `collision_free(p, q)` is ready for you: it says whether the straight segment from `p` to `q` stays in the room and misses every obstacle. Points are NumPy arrays `[x, y]`.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
+from matplotlib.patches import Rectangle
+
+ROOM_W, ROOM_H = 10.0, 6.0
+OBSTACLES = [            # rectangles (x0, y0, x1, y1), metres
+    (2.4, 0.0, 3.0, 4.0),
+    (5.2, 2.0, 5.8, 6.0),
+    (7.4, 0.0, 8.0, 2.6),
+    (7.4, 3.8, 10.0, 4.3),
+]
+START = np.array([0.8, 0.8])
+GOAL = np.array([9.0, 5.2])
+
+def _hits(p, q, box):
+    """Does segment p→q touch the box? (Slab test.)"""
+    x0, y0, x1, y1 = box
+    t0, t1 = 0.0, 1.0
+    for a, d, lo, hi in ((p[0], q[0] - p[0], x0, x1), (p[1], q[1] - p[1], y0, y1)):
+        if abs(d) < 1e-12:
+            if a < lo or a > hi:
+                return False
+            continue
+        ta, tb = (lo - a) / d, (hi - a) / d
+        if ta > tb:
+            ta, tb = tb, ta
+        t0, t1 = max(t0, ta), min(t1, tb)
+        if t0 > t1:
+            return False
+    return True
+
+def collision_free(p, q):
+    """True if the segment p→q stays inside the room and misses every obstacle."""
+    if not (0 <= q[0] <= ROOM_W and 0 <= q[1] <= ROOM_H):
+        return False
+    return not any(_hits(p, q, box) for box in OBSTACLES)
+
+def draw_room(ax):
+    ax.add_patch(Rectangle((0, 0), ROOM_W, ROOM_H, fill=False, edgecolor=plt.rcParams["axes.edgecolor"]))
+    for x0, y0, x1, y1 in OBSTACLES:
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, color=plt.rcParams["text.color"], alpha=0.45, linewidth=0))
+    ax.plot(*START, "o", color=plt.rcParams["text.color"], markersize=10)
+    ax.plot(*GOAL, "*", color="C0", markersize=16)
+    ax.set_xlim(-0.2, ROOM_W + 0.2)
+    ax.set_ylim(-0.2, ROOM_H + 0.2)
+    ax.set_aspect("equal")
+    ax.set_xlabel("x (m)")
+    ax.set_ylabel("y (m)")
+
+def tree_path(nodes, parent, end):
+    """Follow parent links back from node `end` to the root; return the points in order."""
+    idx = [end]
+    while parent[idx[-1]] >= 0:
+        idx.append(parent[idx[-1]])
+    return nodes[idx[::-1]]
+
+def length(points):
+    return float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum())
+
+def grow_rrt(seed=1, step=0.5, max_iter=3000):
+    """The RRT loop from the lesson, packaged up: returns (nodes, parent, n, iterations)."""
+    rng = np.random.default_rng(seed)
+    nodes = np.zeros((max_iter + 2, 2))
+    parent = np.full(max_iter + 2, -1)
+    nodes[0] = START
+    n = 1
+    for it in range(1, max_iter + 1):
+        sample = rng.uniform([0, 0], [ROOM_W, ROOM_H])
+        i = int(np.argmin(np.linalg.norm(nodes[:n] - sample, axis=1)))
+        d = sample - nodes[i]
+        dist = np.linalg.norm(d)
+        new = sample.copy() if dist <= step else nodes[i] + d / dist * step
+        if collision_free(nodes[i], new):
+            nodes[n], parent[n] = new, i
+            n += 1
+            if np.linalg.norm(new - GOAL) <= step and collision_free(new, GOAL):
+                nodes[n], parent[n] = GOAL, n - 1
+                return nodes, parent, n + 1, it
+    return nodes, parent, n, max_iter
+```
+
+First, the step. From `near`, move at most `step` metres towards `sample`. If the sample is closer than one step, go straight to it.
+
+```python exercise title="steer(near, sample, step)" hint="d = sample - near; dist = np.linalg.norm(d). If dist <= step, return sample.copy(). Otherwise return near + d / dist * step."
+import numpy as np
+
+def steer(near, sample, step):
+    # the point one step from near towards sample (or sample itself, if it's closer)
+    ...
+```
+
+```python tests
+_a = steer(np.array([0.0, 0.0]), np.array([3.0, 4.0]), 1.0)
+assert _a is not None and np.allclose(_a, [0.6, 0.8]), f"one 1 m step from (0, 0) towards (3, 4) should land on (0.6, 0.8), got {_a}"
+_b = steer(np.array([1.0, 1.0]), np.array([1.2, 1.0]), 0.5)
+assert np.allclose(_b, [1.2, 1.0]), "if the sample is closer than one step, go straight to it"
+_c = steer(np.array([2.0, 2.0]), np.array([2.0, -8.0]), 0.5)
+assert np.allclose(_c, [2.0, 1.5]), "a 0.5 m step straight down from (2, 2) should land on (2, 1.5)"
+assert abs(np.linalg.norm(steer(np.array([0.0, 0.0]), np.array([5.0, 5.0]), 0.3)) - 0.3) < 1e-9, "the new point should be exactly one step from near"
+```
+
+```python solution
+import numpy as np
+
+def steer(near, sample, step):
+    d = sample - near
+    dist = np.linalg.norm(d)
+    if dist <= step:
+        return sample.copy()
+    return near + d / dist * step
+```
+
+Next, the nearest node. `nodes` is an array with one row `[x, y]` per node; return the row number of the one closest to `sample`.
+
+```python exercise title="nearest(nodes, sample)" hint="np.linalg.norm(nodes - sample, axis=1) gives every node's distance to the sample. np.argmin picks the smallest; wrap it in int()."
+import numpy as np
+
+def nearest(nodes, sample):
+    # index of the row of nodes closest to sample
+    ...
+```
+
+```python tests
+_nodes = np.array([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0]])
+assert nearest(_nodes, np.array([1.9, 0.4])) == 1, "(1.9, 0.4) is closest to node 1 at (2, 0)"
+assert nearest(_nodes, np.array([-1.0, -1.0])) == 0, "(-1, -1) is closest to node 0 at (0, 0)"
+assert nearest(_nodes, np.array([2.5, 3.0])) == 2, "(2.5, 3) is closest to node 2 at (2, 2)"
+assert nearest(_nodes[:1], np.array([5.0, 5.0])) == 0, "with a single node, that node is the nearest"
+```
+
+```python solution
+import numpy as np
+
+def nearest(nodes, sample):
+    return int(np.argmin(np.linalg.norm(nodes - sample, axis=1)))
+```
+
+Now the whole RRT, using your two functions. The random numbers are seeded, so you get the same tree every run.
+
+```python run title="Grow an RRT"
+rng = np.random.default_rng(1)
+step = 0.5
+nodes = np.zeros((3000, 2))
+parent = np.full(3000, -1)
+nodes[0] = START
+n = 1
+for it in range(1, 3001):
+    sample = rng.uniform([0, 0], [ROOM_W, ROOM_H])      # 1. a random point
+    i = nearest(nodes[:n], sample)                       # 2. the nearest node
+    new = steer(nodes[i], sample, step)                  # 3. one step towards it
+    if collision_free(nodes[i], new):                    # 4. keep it if it's clear
+        nodes[n], parent[n] = new, i
+        n += 1
+        if np.linalg.norm(new - GOAL) <= step and collision_free(new, GOAL):
+            nodes[n], parent[n] = GOAL, n - 1            # 5. connect to the goal
+            n += 1
+            break
+
+path = tree_path(nodes, parent, n - 1)
+print(f"reached the goal after {it} iterations, {n} nodes, path {length(path):.2f} m")
+
+fig, ax = plt.subplots(figsize=(8, 5))
+draw_room(ax)
+edges = [(nodes[parent[k]], nodes[k]) for k in range(1, n)]
+ax.add_collection(LineCollection(edges, colors="C2", linewidths=0.8, alpha=0.6))
+ax.plot(path[:, 0], path[:, 1], color="C2", linewidth=2.8)
+ax.set_title("RRT, step 0.5 m")
+plt.show()
+```
+
+Change the seed in `default_rng(1)` or the step size and run it again. Every seed grows a different tree and a different path.
+
+---
+
+## Smooth the *zigzags*
+
+An RRT path is jagged: every waypoint is a random step, so the path wanders. A quick fix is **shortcut smoothing**. From the start, look along the path for the furthest waypoint you can reach in a straight line without hitting anything, and jump straight there. Repeat from that waypoint until you reach the goal.
+
+```python run autorun title="Shortcut the RRT path"
+nodes, parent, n, it = grow_rrt(seed=1, step=0.5)      # the same tree as before
+path = tree_path(nodes, parent, n - 1)
+
+def shortcut(points):
+    out = [points[0]]
+    i = 0
+    while i < len(points) - 1:
+        j = len(points) - 1                      # try the furthest waypoint first
+        while j > i + 1 and not collision_free(points[i], points[j]):
+            j -= 1                               # blocked: try one closer
+        out.append(points[j])
+        i = j
+    return np.array(out)
+
+smooth = shortcut(path)
+print(f"RRT path: {len(path)} waypoints, {length(path):.2f} m")
+print(f"smoothed: {len(smooth)} waypoints, {length(smooth):.2f} m")
+
+fig, ax = plt.subplots(figsize=(8, 5))
+draw_room(ax)
+ax.plot(path[:, 0], path[:, 1], color=plt.rcParams["axes.labelcolor"], linewidth=1.5, linestyle="--", label="RRT path")
+ax.plot(smooth[:, 0], smooth[:, 1], "-o", color="C2", linewidth=2.8, markersize=5, label="smoothed")
+ax.legend(loc="lower right")
+plt.show()
+```
+
+Seven straight segments instead of 34 short ones, and more than 3 m shorter. Smoothing doesn't make the path the shortest possible, though: it can only cut corners of the route RRT happened to find.
+
+Two caveats before a real robot drives this. The obstacles here are thin lines on a map, but the robot has a body, so real planners first grow every obstacle by the robot's radius and plan on that inflated map. And the straight segments meet at sharp corners, which a wheeled robot follows with a path-following controller. Both are part of the chapter on autonomous navigation.
+
+<DeepDive title="RRT*, and planners that improve">
+Plain RRT keeps the first path it finds, and that path stays jagged however long you run it. **RRT\*** (Karaman and Frazzoli, 2011) changes two things. When it adds a node, it looks at all the nodes within a small radius and picks as parent the one that gives the cheapest route from the start, not just the nearest one. Then it **rewires**: any nearby node that would be cheaper to reach through the new node gets the new node as its parent. As the samples pile up, the path cost converges to the best possible, a property called **asymptotic optimality**. The radius shrinks slowly as the tree grows, like $(\log n / n)^{1/d}$ in $d$ dimensions, which keeps the work per sample small.
+
+Relatives worth knowing: **PRM** (probabilistic roadmap) samples many collision-free poses once, links nearby ones into a graph and then runs A* on that graph, which pays off when you plan many times in the same scene. **Informed RRT\*** stops sampling outside the ellipse that could still contain a shorter path. The Open Motion Planning Library (OMPL) implements dozens of these, and MoveIt uses it.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A grid needs a cell for every combination of joint values, so it explodes with the number of joints: the **curse of dimensionality**.
+- **RRT** grows a tree from the start: sample a random point, step from the **nearest** node towards it, keep the step if it's collision-free, repeat until you reach the goal.
+- RRT is **probabilistically complete** and only needs a collision check, so it works for arms as well as for wheeled robots.
+- Its paths are jagged. **Shortcut smoothing** straightens them; **RRT\*** rewires the tree so the path keeps improving.
+
+</Recap>
+
+Next: the project. You'll write A* for a warehouse robot, count what it saves over Dijkstra and straighten its route.

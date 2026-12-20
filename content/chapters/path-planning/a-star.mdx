@@ -1,0 +1,320 @@
+## Dijkstra looks *everywhere*
+
+Dijkstra is careful. It never misses the cheapest path, because it explores every cell that's cheaper to reach than the goal. But that includes cells behind the robot, cells off to the side, and whole rooms in the wrong direction. It spreads out evenly in every direction, like the fire from the last lesson, even though the goal is in one particular place.
+
+You'd never search like that. If the charger is to your right, you look right first. You have a rough idea of how far each place is from the goal.
+
+That rough idea is a **heuristic**: a quick guess, written **h**, of the cost still to go from a cell to the goal. The simplest guess is the straight-line distance, ignoring walls.
+
+**A\*** (say "A star") is Dijkstra with that guess added. Instead of exploring the cell with the smallest cost so far, it explores the cell with the smallest
+
+$$
+f = g + h
+$$
+
+In words: the cost to get here, plus a guess of the cost from here to the goal. That's a guess of the whole trip through this cell. Cells that lead away from the goal have a big **h**, so A* leaves them for later and, with luck, never gets to them.
+
+---
+
+## Head for the *goal*
+
+Here are Dijkstra and A* on the same map, with a wall between the robot and the target. Both use 8 neighbours, with diagonals costing √2.
+
+<Predict
+  question="Dijkstra explores 131 cells before it reaches the target. Guess how many A* explores."
+  min={0}
+  max={140}
+  step={1}
+  unit=" cells"
+  answer={46}
+  tolerance={15}
+  explain="46: about a third of Dijkstra's work, for a path of exactly the same cost. The guess steers A* towards the target and round the end of the wall."
+/>
+
+<AStarCompare />
+
+Press Run and watch the two frontiers. Dijkstra's spreads out in a near-circle; A*'s stretches towards the target and only fans out where the wall blocks it. Both find a path costing 13.3. Then move the target and add walls to see when A* saves the most.
+
+<KeyIdea>
+A* explores the cell with the smallest *g + h*: cost so far plus a guess of the cost to go.
+</KeyIdea>
+
+<Analogy title="Heading for the spire">
+Crossing an unfamiliar town, you walk roughly towards the church spire you can see over the rooftops. You still take side streets when the direct way is blocked, but you don't explore streets that lead the opposite way. The spire is your heuristic.
+</Analogy>
+
+---
+
+## Never *overestimate*
+
+The guess can be good or bad, but it must never be too big. A heuristic that never overestimates the true cost to go is called **admissible**, and A* with an admissible heuristic always finds the cheapest path.
+
+Three common guesses for a grid, for a cell that is `dr` rows and `dc` columns from the goal:
+
+- **Manhattan**: `dr + dc`. The cost if you could only move straight, like a taxi on city blocks.
+- **Euclidean**: the straight-line distance, $\sqrt{dr^2 + dc^2}$.
+- **Octile**: `max(dr, dc) + 0.41 × min(dr, dc)`. The cost with 8 neighbours on an empty floor: go diagonally until you're level with the goal, then straight. (0.41 is √2 − 1.)
+
+<HeuristicBars />
+
+Drag the robot around. With diagonal moves allowed, Manhattan often comes out above the true cost: it charges 2 for a diagonal that really costs 1.41. Euclidean and octile never do. Tap a few cells to add walls between the robot and the target: walls can only make the real trip longer, so they never push a good guess over the truth.
+
+<Quiz
+  question="With diagonal moves allowed, A* uses the Manhattan guess. What can go wrong?"
+  options={["Nothing: Manhattan is the most accurate of the three", "It can explore more cells than Dijkstra", "It can return a path that isn't the cheapest"]}
+  answer={2}
+  feedback={["It's often closer to the truth, but sometimes it's over. An overestimate is the one mistake A* can't afford.", "It usually explores fewer, not more. The trouble is what it returns.", null]}
+  explain="An overestimate makes a good cell look worse than it is, so A* may reach the goal by another route first and stop. On the map in the last step, with the robot in the top-left corner and the target two cells above the bottom-right corner, A* with Manhattan returns a path costing 18.5 when 16.5 is possible."
+/>
+
+<DeepDive title="Why admissible is enough, and consistency">
+Suppose A* is about to take the goal off the queue with cost $g(\text{goal})$, but a cheaper path with cost $C^* < g(\text{goal})$ exists. Some cell $n$ on that cheaper path is still on the frontier with its correct cost so far, $g(n)$. Because $h$ never overestimates, $f(n) = g(n) + h(n) \le C^*$, while $f(\text{goal}) = g(\text{goal}) > C^*$. So $n$ has the smaller $f$ and would come off the queue first. Contradiction: when the goal comes off, its cost is the cheapest.
+
+A stronger property, **consistency**, says the guess never drops by more than the cost of a move: $h(a) \le \text{cost}(a, b) + h(b)$. Then $f$ never decreases along a path, and a cell's cost is final the first time it's explored, just as in Dijkstra. That's what lets the code skip cells it has already explored. Euclidean and octile are consistent on this grid, and every consistent heuristic with $h(\text{goal}) = 0$ is admissible.
+
+Terrain doesn't break this. Octile assumes every move is on floor, the cheapest terrain, so mud and carpet only make the true cost bigger. If some terrain were cheaper than floor (a moving walkway, say), you'd have to scale the guess down by its price.
+</DeepDive>
+
+---
+
+## A* *in code*
+
+Start with the guess. Cells are `(row, col)`; work out how many rows and columns apart they are.
+
+```python setup
+import math
+import heapq
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+def make_terrain(rows):
+    """'.' floor (1), 'c' carpet (2), 'm' mud (5), '#' wall (infinite): cost per metre of each cell."""
+    table = {".": 1.0, "c": 2.0, "m": 5.0, "#": math.inf}
+    return np.array([[table[ch] for ch in row] for row in rows])
+
+MOVES = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+
+def edges(cell, terrain):
+    """Every move out of cell, as (next_cell, cost). Same rule as the last lesson."""
+    r, c = cell
+    rows, cols = terrain.shape
+    out = []
+    for dr, dc in MOVES:
+        nr, nc = r + dr, c + dc
+        if not (0 <= nr < rows and 0 <= nc < cols) or terrain[nr, nc] == math.inf:
+            continue
+        diagonal = dr != 0 and dc != 0
+        if diagonal and (terrain[r, nc] == math.inf or terrain[nr, c] == math.inf):
+            continue
+        length = math.sqrt(2) if diagonal else 1.0
+        out.append(((nr, nc), float(length * terrain[nr, nc])))
+    return out
+
+def path_cost(path, terrain):
+    total = 0.0
+    for a, b in zip(path, path[1:]):
+        length = math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else 1.0
+        total += length * float(terrain[b])
+    return total
+
+def zero(a, b):
+    """No guess at all. A* with this heuristic is Dijkstra."""
+    return 0.0
+
+def _tint(colour, amount):
+    bg = np.array(to_rgb(plt.rcParams["axes.facecolor"]))
+    return amount * np.array(to_rgb(colour)) + (1 - amount) * bg
+
+def show_search(terrain, results, titles):
+    """One map per (path, cost, explored) result, explored cells shaded."""
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    fig, axes = plt.subplots(len(results), 1, figsize=(8, 3.2 * len(results)))
+    for ax, (path, cost, explored), title in zip(np.atleast_1d(axes), results, titles):
+        img = np.zeros(terrain.shape + (3,))
+        img[:] = _tint(cycle[1], 0.0)
+        img[terrain == 2] = _tint(cycle[1], 0.15)
+        img[terrain == 5] = _tint(cycle[1], 0.4)
+        for r, c in explored:
+            img[r, c] = 0.5 * img[r, c] + 0.5 * _tint(cycle[2], 0.45)
+        img[terrain == math.inf] = _tint(plt.rcParams["text.color"], 0.55)
+        ax.imshow(img, interpolation="nearest")
+        ax.grid(False)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        if path:
+            ax.plot([c for r, c in path], [r for r, c in path], color=cycle[2], linewidth=2.5)
+            ax.plot(path[0][1], path[0][0], "o", color=plt.rcParams["text.color"], markersize=9)
+            ax.plot(path[-1][1], path[-1][0], "*", color=cycle[0], markersize=14)
+        ax.set_title(f"{title}: explored {len(explored)} cells, cost {cost:.2f}")
+    fig.tight_layout()
+
+# a wider map: a wall, a patch of mud, and the goal far to the right
+rows = [
+    "..............................",
+    "..............................",
+    "..............................",
+    "............#.................",
+    "............#.................",
+    "............#.......mmmm......",
+    "............#.......mmmm......",
+    "............#.......mmmm......",
+    "............#.................",
+    "............#.................",
+    "............#.................",
+    "..............................",
+    "..............................",
+    "..............................",
+]
+terrain = make_terrain(rows)
+start, goal = (7, 2), (7, 27)
+```
+
+```python exercise title="octile(a, b)" hint="dr = abs(a[0] - b[0]), dc = abs(a[1] - b[1]). Return max(dr, dc) + (math.sqrt(2) - 1) * min(dr, dc)."
+import math
+
+def octile(a, b):
+    # guess of the cost from cell a to cell b on an empty floor with 8 neighbours
+    ...
+```
+
+```python tests
+assert abs(octile((0, 0), (0, 5)) - 5) < 1e-9, "five cells along a row should be 5 (no diagonals needed)"
+assert abs(octile((0, 0), (3, 3)) - 3 * math.sqrt(2)) < 1e-9, "three rows and three columns away is three diagonals: 4.24"
+assert abs(octile((2, 1), (5, 9)) - (8 + 3 * (math.sqrt(2) - 1))) < 1e-9, "3 rows and 8 columns apart should be 8 + 0.414 × 3 = 9.24"
+assert abs(octile((5, 9), (2, 1)) - octile((2, 1), (5, 9))) < 1e-9, "the guess should be the same in both directions (use abs)"
+assert octile((4, 4), (4, 4)) == 0, "at the goal, the guess should be 0"
+```
+
+```python solution
+import math
+
+def octile(a, b):
+    dr = abs(a[0] - b[0])
+    dc = abs(a[1] - b[1])
+    return max(dr, dc) + (math.sqrt(2) - 1) * min(dr, dc)
+```
+
+Now A* itself. It's your Dijkstra from the last lesson with two changes: the heap is ordered by `f = g + h`, and the function also returns the set of cells it explored, so you can count them.
+
+```python exercise title="astar(terrain, start, goal, h)" hint="For each neighbour: new_cost = cost_so_far[cell] + step_cost. If n not in cost_so_far or new_cost < cost_so_far[n]: set cost_so_far[n] = new_cost and parent[n] = cell, then heapq.heappush(frontier, (new_cost + h(n, goal), n))."
+import heapq
+
+def astar(terrain, start, goal, h):
+    frontier = [(h(start, goal), start)]   # a heap of (f = g + h, cell)
+    cost_so_far = {start: 0.0}
+    parent = {start: None}
+    explored = set()
+    while frontier:
+        f, cell = heapq.heappop(frontier)
+        if cell in explored:
+            continue
+        explored.add(cell)
+        if cell == goal:
+            break
+        for n, step_cost in edges(cell, terrain):
+            # careful: the cost so far is cost_so_far[cell], not f
+            # if this is the cheapest way to n so far, record it and push (g + h, n)
+            ...
+    if goal not in parent:
+        return None, math.inf, explored
+    path = [goal]
+    while path[-1] != start:
+        path.append(parent[path[-1]])
+    path.reverse()
+    return path, cost_so_far[goal], explored
+```
+
+```python tests
+_p, _c, _e = astar(make_terrain(["...", "...", "..."]), (0, 0), (2, 2), octile)
+assert _p is not None, "astar found no path on an empty 3 × 3 floor: are you pushing neighbours onto the heap?"
+assert abs(_c - 2 * math.sqrt(2)) < 1e-9, f"corner to corner of an empty 3 × 3 floor costs 2.83, but got {_c:.2f}"
+_p, _c, _e = astar(make_terrain([".m.", ".m.", "..."]), (0, 0), (0, 2), octile)
+assert abs(_c - (2 + 2 * math.sqrt(2))) < 1e-9, f"going round the mud should cost 4.83, but got {_c:.2f}"
+_pd, _cd, _ed = astar(terrain, start, goal, zero)
+_pa, _ca, _ea = astar(terrain, start, goal, octile)
+assert abs(_cd - 28.3137) < 1e-3, f"with h = zero (Dijkstra) the cheapest path costs 28.31, but got {_cd:.2f}. Is the cost so far taken from cost_so_far, not from f?"
+assert abs(_ca - _cd) < 1e-9, f"with the octile guess A* should find the same cost as Dijkstra (28.31), but got {_ca:.2f}"
+assert abs(path_cost(_pa, terrain) - _ca) < 1e-9, "the cost you return should match the path you return"
+assert len(_ea) < len(_ed) / 2, f"A* should explore far fewer cells than Dijkstra, but explored {len(_ea)} against {len(_ed)}"
+```
+
+```python solution
+import heapq
+
+def astar(terrain, start, goal, h):
+    frontier = [(h(start, goal), start)]
+    cost_so_far = {start: 0.0}
+    parent = {start: None}
+    explored = set()
+    while frontier:
+        f, cell = heapq.heappop(frontier)
+        if cell in explored:
+            continue
+        explored.add(cell)
+        if cell == goal:
+            break
+        for n, step_cost in edges(cell, terrain):
+            new_cost = cost_so_far[cell] + step_cost
+            if n not in cost_so_far or new_cost < cost_so_far[n]:
+                cost_so_far[n] = new_cost
+                parent[n] = cell
+                heapq.heappush(frontier, (new_cost + h(n, goal), n))
+    if goal not in parent:
+        return None, math.inf, explored
+    path = [goal]
+    while path[-1] != start:
+        path.append(parent[path[-1]])
+    path.reverse()
+    return path, cost_so_far[goal], explored
+```
+
+Once both pass, run Dijkstra (your `astar` with the `zero` guess) and A* on the wide map.
+
+```python run title="Dijkstra against A*"
+dij = astar(terrain, start, goal, zero)
+ast = astar(terrain, start, goal, octile)
+print(f"Dijkstra: cost {dij[1]:.2f}, explored {len(dij[2])} cells")
+print(f"A*:       cost {ast[1]:.2f}, explored {len(ast[2])} cells")
+show_search(terrain, [dij, ast], ["Dijkstra (h = 0)", "A* (octile)"])
+plt.show()
+```
+
+Same cost, a third of the work: Dijkstra explores 382 of the 412 free cells, A* only 128. Write a `manhattan` or `euclidean` guess of your own and compare.
+
+<UnderTheHood title="Breaking ties">
+On open floor, many cells share the same f. Which one comes out first is then decided by the next item in the tuple: here the cell itself, so `(3, 9)` beats `(4, 2)` for no good reason. A better rule is to prefer the cell with the smaller h, the one closer to the goal: push `(g + h, h, cell)`. On this map that cuts A*'s count from 128 to 105, with the same path cost. Real planners often nudge h up by a tiny factor, such as 1.001, for the same effect.
+</UnderTheHood>
+
+---
+
+## Trusting the guess *more*
+
+What if you multiply the guess by a number bigger than 1, say 2? Then A* chases the goal harder and explores even fewer cells. That's **weighted A\***: $f = g + w \times h$. The catch is that a doubled guess can overestimate, so the path is no longer guaranteed to be the cheapest.
+
+<AStarCompare weighted />
+
+Slide the weight up. At 2, A* explores 30 cells instead of 46 and still finds the cheapest path. At 3 it explores 25, but its path costs 13.9 instead of 13.3. Faster planning, slightly worse paths: a trade robots make all the time when they need a plan now.
+
+<DeepDive title="How bad can weighted A* get?">
+With an admissible $h$ and a weight $w \ge 1$, weighted A* returns a path costing at most $w$ times the cheapest (Pohl, 1970). In practice the path is usually much closer to the cheapest than that bound, as you just saw.
+
+**Anytime** planners exploit this. ARA* (Likhachev, Gordon and Thrun, 2003) plans first with a big $w$ to get a path fast, then lowers $w$ and replans, reusing earlier work, for as long as there is time. The robot can start driving on the rough plan and switch to a better one when it arrives.
+
+At the other extreme, $f = h$ alone (ignoring the cost so far) is **greedy best-first search**. It's very fast on open maps, but it can wander into dead ends and its paths can be far from the cheapest.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **heuristic** h is a quick guess of the cost from a cell to the goal.
+- **A\*** explores the cell with the smallest **f = g + h**. With h = 0 it's Dijkstra.
+- An **admissible** heuristic never overestimates, and then A* still finds the cheapest path, usually exploring far fewer cells.
+- With 8 neighbours, **octile** distance is the best simple guess; **Manhattan** can overestimate. **Weighted A\*** trades path quality for speed.
+
+</Recap>
+
+Next: grids work on a floor, but an arm with six joints would need a grid with a trillion cells. Random trees plan without a grid.

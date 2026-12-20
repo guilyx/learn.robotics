@@ -1,0 +1,335 @@
+## Not every move is *equal*
+
+BFS treats every move the same. A real robot doesn't. Two things make some moves more expensive than others:
+
+- **Length.** A diagonal move across a 1 m cell is √2 ≈ 1.41 m long.
+- **Terrain.** Carpet slows a small robot down. Mud slows it a lot, and wears out the wheels.
+
+So give every edge a **cost**. Here, a move costs its length times a price per metre for the cell you drive into: floor 1, carpet 2, mud 5. A straight move into mud costs 5; a diagonal move into mud costs 1.41 × 5 = 7.07.
+
+The cost of a path is the sum of the costs of its moves. A graph whose edges have costs is called a **weighted graph**.
+
+<Predict
+  question="The robot wants to cross 3 cells of mud to the floor cell beyond. Straight on is 4 moves and costs 5 + 5 + 5 + 1 = 16. Going round on the floor is also 4 moves: one diagonal, two straight, one diagonal. What does that cost?"
+  min={0}
+  max={16}
+  step={0.1}
+  answer={4.8}
+  tolerance={0.3}
+  explain="1.41 + 1 + 1 + 1.41 = 4.83. The same number of moves as going straight on, for less than a third of the cost. BFS can't tell these two paths apart."
+/>
+
+---
+
+## Cheapest *first*
+
+**Dijkstra's algorithm** is BFS with one change. Instead of exploring cells in the order it found them, it always explores the frontier cell that is cheapest to reach so far. That number is the cell's **cost so far**, usually written **g**.
+
+When it explores a cell, it checks each neighbour: this cell's cost so far plus the cost of the move. If that beats the best route to the neighbour found so far, or the neighbour is new, it writes down the new cost and points the neighbour's parent arrow at this cell.
+
+<DijkstraGrid />
+
+Press Run. The shading is the cost so far: light cells are cheap to reach, dark ones expensive. Watch "now exploring cost": it only ever goes up. The search flows round the mud long before it gets through it. Then show the fewest-moves path. Both paths take 13 moves, but the one BFS picks ploughs through the mud for a cost of 45, while Dijkstra's costs 15.5.
+
+<KeyIdea>
+Dijkstra always explores the *cheapest* cell on the frontier next. When it reaches the goal, no cheaper path exists.
+</KeyIdea>
+
+<Analogy title="A fire in a field">
+Light a fire at the robot's cell. It races across dry floor, creeps through damp carpet and barely moves through mud. The time the fire takes to reach each cell is that cell's cost so far, and the fire reaches every cell along the cheapest route. Dijkstra's algorithm works out where the fire arrives next, one cell at a time.
+</Analogy>
+
+---
+
+## A queue that *sorts*
+
+BFS used a plain queue: first in, first out. Dijkstra needs a queue that always hands back the cheapest item, whatever order things went in. That's a **priority queue**.
+
+Python has one built in: `heapq`. Push `(cost, cell)` pairs; `heappop` always returns the pair with the smallest cost. Run this.
+
+```python run title="A priority queue"
+import heapq
+
+frontier = []
+heapq.heappush(frontier, (7.5, "through the mud"))
+heapq.heappush(frontier, (2.0, "next door"))
+heapq.heappush(frontier, (4.8, "round the mud"))
+heapq.heappush(frontier, (3.0, "down the hall"))
+
+while frontier:
+    cost, place = heapq.heappop(frontier)
+    print(f"{cost:4.1f}  {place}")
+```
+
+They come out cheapest first, whatever order they went in.
+
+<UnderTheHood title="Heaps, and the duplicate trick">
+A **heap** is a list kept in a special order: each item is no bigger than the two items "below" it, so the smallest is always at index 0. Pushing or popping only reshuffles one branch, which takes $O(\log n)$ steps for $n$ items instead of sorting the whole list.
+
+`heapq` can't change an item's cost once it's in the heap. So when Dijkstra finds a cheaper route to a cell already in the queue, it pushes a second copy with the lower cost and leaves the old one where it is. The cheap copy comes out first. When the expensive copy comes out later, the cell is already marked done, so Dijkstra skips it. This is called **lazy deletion**, and it's how most Python implementations work.
+</UnderTheHood>
+
+---
+
+## Dijkstra *in code*
+
+Here's the move rule from this lesson as code. It's already loaded, so you can call it.
+
+```python
+MOVES = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+
+def edges(cell, terrain):
+    """Every move out of cell, as (next_cell, cost)."""
+    r, c = cell
+    rows, cols = terrain.shape
+    out = []
+    for dr, dc in MOVES:
+        nr, nc = r + dr, c + dc
+        if not (0 <= nr < rows and 0 <= nc < cols) or terrain[nr, nc] == math.inf:
+            continue                      # off the map, or a wall
+        diagonal = dr != 0 and dc != 0
+        if diagonal and (terrain[r, nc] == math.inf or terrain[nr, c] == math.inf):
+            continue                      # would cut a corner
+        length = math.sqrt(2) if diagonal else 1.0
+        out.append(((nr, nc), float(length * terrain[nr, nc])))
+    return out
+```
+
+```python setup
+import math
+import heapq
+from collections import deque
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+def make_terrain(rows):
+    """'.' floor (1), 'c' carpet (2), 'm' mud (5), '#' wall (infinite): cost per metre of each cell."""
+    table = {".": 1.0, "c": 2.0, "m": 5.0, "#": math.inf}
+    return np.array([[table[ch] for ch in row] for row in rows])
+
+MOVES = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+
+def edges(cell, terrain):
+    """Every move out of cell, as (next_cell, cost)."""
+    r, c = cell
+    rows, cols = terrain.shape
+    out = []
+    for dr, dc in MOVES:
+        nr, nc = r + dr, c + dc
+        if not (0 <= nr < rows and 0 <= nc < cols) or terrain[nr, nc] == math.inf:
+            continue
+        diagonal = dr != 0 and dc != 0
+        if diagonal and (terrain[r, nc] == math.inf or terrain[nr, c] == math.inf):
+            continue
+        length = math.sqrt(2) if diagonal else 1.0
+        out.append(((nr, nc), float(length * terrain[nr, nc])))
+    return out
+
+def path_cost(path, terrain):
+    """Add up the cost of every move along a path."""
+    total = 0.0
+    for a, b in zip(path, path[1:]):
+        length = math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else 1.0
+        total += length * float(terrain[b])
+    return total
+
+def fewest_moves(terrain, start, goal):
+    """BFS from the last lesson, with the same moves: fewest moves, ignoring cost."""
+    frontier = deque([start])
+    parent = {start: None}
+    while frontier:
+        cell = frontier.popleft()
+        if cell == goal:
+            break
+        for n, _ in edges(cell, terrain):
+            if n not in parent:
+                parent[n] = cell
+                frontier.append(n)
+    path = [goal]
+    while path[-1] != start:
+        path.append(parent[path[-1]])
+    return path[::-1]
+
+def _tint(colour, amount):
+    bg = np.array(to_rgb(plt.rcParams["axes.facecolor"]))
+    return amount * np.array(to_rgb(colour)) + (1 - amount) * bg
+
+def show_terrain(terrain, paths=(), labels=(), title=None):
+    """Draw floor, carpet, mud and walls, and any paths of (row, col) cells."""
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    img = np.zeros(terrain.shape + (3,))
+    img[:] = _tint(cycle[1], 0.0)
+    img[terrain == 2] = _tint(cycle[1], 0.15)
+    img[terrain == 5] = _tint(cycle[1], 0.4)
+    img[terrain == math.inf] = _tint(plt.rcParams["text.color"], 0.55)
+    rows, cols = terrain.shape
+    fig, ax = plt.subplots(figsize=(min(9, 0.5 * cols + 1), min(6, 0.5 * rows + 1)))
+    ax.imshow(img, interpolation="nearest")
+    ax.set_xticks(np.arange(-0.5, cols, 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, rows, 1), minor=True)
+    ax.grid(which="minor", color=plt.rcParams["grid.color"], linewidth=0.8)
+    ax.grid(which="major", visible=False)
+    ax.tick_params(which="minor", length=0)
+    styles = [dict(color=cycle[2], linewidth=2.8), dict(color=plt.rcParams["axes.labelcolor"], linewidth=2, linestyle="--")]
+    for k, path in enumerate(paths):
+        ax.plot([c for r, c in path], [r for r, c in path], label=labels[k] if k < len(labels) else None, **styles[k % 2])
+    if paths:
+        ax.plot(paths[0][0][1], paths[0][0][0], "o", color=plt.rcParams["text.color"], markersize=11)
+        ax.plot(paths[0][-1][1], paths[0][-1][0], "*", color=cycle[0], markersize=16)
+    if labels:
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.04), ncol=2)
+    if title:
+        ax.set_title(title)
+    return ax
+
+# the map from the visual: '.' floor, 'c' carpet, 'm' mud, '#' wall
+rows = [
+    "................",
+    "....cccccccc....",
+    "....cccccccc....",
+    "......mmmm......",
+    "....mmmmmmmm....",
+    "....mmmmmmmm....",
+    "......mmmm......",
+    "................",
+    "....########....",
+    "................",
+]
+terrain = make_terrain(rows)
+```
+
+```python run title="Moves out of one cell"
+for n, cost in edges((4, 3), terrain):
+    print(n, round(cost, 2))
+```
+
+Cell (4, 3) is floor, next to the mud. Moving right into the mud costs 5; moving diagonally down-right into the mud costs 7.07.
+
+Now the search itself. The starter has everything except the heart of Dijkstra: what to do with each neighbour.
+
+```python exercise title="dijkstra(terrain, start, goal)" hint="Inside the for loop: if n not in cost_so_far or new_cost < cost_so_far[n], then set cost_so_far[n] = new_cost, parent[n] = cell, and heapq.heappush(frontier, (new_cost, n))."
+import heapq
+
+def dijkstra(terrain, start, goal):
+    frontier = [(0.0, start)]          # a heap of (cost so far, cell)
+    cost_so_far = {start: 0.0}
+    parent = {start: None}
+    done = set()
+    while frontier:
+        g, cell = heapq.heappop(frontier)
+        if cell in done:
+            continue                   # an old copy: we already found this cell more cheaply
+        done.add(cell)
+        if cell == goal:
+            break
+        for n, step_cost in edges(cell, terrain):
+            new_cost = g + step_cost
+            # if this is the first or the cheapest way to reach n found so far:
+            # record its cost and parent, and push it onto the heap
+            ...
+    if goal not in parent:
+        return None, math.inf
+    path = [goal]
+    while path[-1] != start:
+        path.append(parent[path[-1]])
+    path.reverse()
+    return path, cost_so_far[goal]
+```
+
+```python tests
+_p, _c = dijkstra(make_terrain(["...", "...", "..."]), (0, 0), (2, 2))
+assert _p is not None, "dijkstra returned no path on an empty 3 × 3 floor: are you pushing neighbours onto the heap?"
+assert abs(_c - 2 * math.sqrt(2)) < 1e-9, f"corner to corner of an empty 3 × 3 floor is two diagonals, 2.83, but got {_c:.2f}"
+_p, _c = dijkstra(make_terrain([".m.", ".m.", "..."]), (0, 0), (0, 2))
+assert abs(_c - (2 + 2 * math.sqrt(2))) < 1e-9, f"going round the mud should cost 4.83, but got {_c:.2f}: are you keeping the cheaper of two routes?"
+_p, _c = dijkstra(terrain, (4, 1), (4, 14))
+assert abs(_c - 15.4853) < 1e-3, f"on the lesson's map the cheapest path costs 15.49, but got {_c:.2f}"
+assert _p[0] == (4, 1) and _p[-1] == (4, 14), "the path should run from the start to the goal"
+assert abs(path_cost(_p, terrain) - _c) < 1e-9, "the cost you return should equal the sum of the moves along your path"
+assert dijkstra(make_terrain([".#.", ".#.", ".#."]), (0, 0), (0, 2)) == (None, math.inf), "if the goal can't be reached, return (None, math.inf)"
+```
+
+```python solution
+import heapq
+
+def dijkstra(terrain, start, goal):
+    frontier = [(0.0, start)]
+    cost_so_far = {start: 0.0}
+    parent = {start: None}
+    done = set()
+    while frontier:
+        g, cell = heapq.heappop(frontier)
+        if cell in done:
+            continue
+        done.add(cell)
+        if cell == goal:
+            break
+        for n, step_cost in edges(cell, terrain):
+            new_cost = g + step_cost
+            if n not in cost_so_far or new_cost < cost_so_far[n]:
+                cost_so_far[n] = new_cost
+                parent[n] = cell
+                heapq.heappush(frontier, (new_cost, n))
+    if goal not in parent:
+        return None, math.inf
+    path = [goal]
+    while path[-1] != start:
+        path.append(parent[path[-1]])
+    path.reverse()
+    return path, cost_so_far[goal]
+```
+
+Once the tests pass, compare your cheapest path with the fewest-moves path.
+
+```python run title="Cheapest against fewest moves"
+cheap, cheap_cost = dijkstra(terrain, (4, 1), (4, 14))
+few = fewest_moves(terrain, (4, 1), (4, 14))
+print(f"Dijkstra: {len(cheap) - 1} moves, cost {cheap_cost:.2f}")
+print(f"BFS:      {len(few) - 1} moves, cost {path_cost(few, terrain):.2f}")
+show_terrain(terrain, [cheap, few], ["cheapest (Dijkstra)", "fewest moves (BFS)"])
+plt.show()
+```
+
+Try painting your own map: change some `.` in `rows` to `m`, `c` or `#`, rebuild `terrain = make_terrain(rows)` and run the comparison again.
+
+---
+
+## Why cheapest-first *works*
+
+The rule "explore the cheapest frontier cell next" has a powerful consequence. The moment Dijkstra takes a cell off the queue, its cost so far is final: nothing found later can beat it.
+
+<Quiz
+  question="Dijkstra has just taken a cell off the queue with cost so far 9.2. Could a cheaper route to that cell turn up later?"
+  options={["Yes, a cell explored later might offer a shortcut", "No: any other route has to leave the explored region through a frontier cell that already costs at least 9.2", "Only if the map has diagonal moves"]}
+  answer={1}
+  feedback={["Every cell explored later costs at least 9.2 to reach, and moves never cost less than zero. A route through it can't come in under 9.2.", null, "Diagonals change the costs, not the argument. It holds for any moves with non-negative costs."]}
+  explain="Every frontier cell costs at least 9.2 (that's why this one came out first), and adding more moves can't make a route cheaper. So the first route to come off the queue is the cheapest."
+/>
+
+That's why Dijkstra can stop as soon as the goal comes off the queue, and why the path it returns is the cheapest one there is. It's also why the "now exploring cost" in the visual never goes down.
+
+<DeepDive title="Proof, running time, and negative costs">
+**Correctness.** Let $S$ be the set of cells already taken off the queue, and suppose every cell in $S$ has its true cheapest cost $g^*$. Let $u$ be the next cell popped, with recorded cost $g(u)$. Any path from the start to $u$ leaves $S$ at some first cell $v$ outside it. That $v$ is on the frontier, so $g(v) \ge g(u)$, and since every move costs at least zero, the whole path costs at least $g(v) \ge g(u)$. So $g(u) = g^*(u)$, and by induction this holds for every popped cell.
+
+**Running time.** With a binary heap, each edge can cause one push, and each push or pop costs $O(\log V)$, so Dijkstra takes $O((V + E)\log V)$. On a grid $E \approx 4V$ or $8V$, so that's $O(V \log V)$. A Fibonacci heap brings the bound to $O(E + V\log V)$, though in practice binary heaps usually win.
+
+**Negative costs break it.** The proof needs moves that never cost less than zero. With negative edges (an energy-recovering downhill, say) a cheaper route can appear after a cell is finalised. The **Bellman–Ford** algorithm handles negative costs in $O(VE)$ time, and detects negative cycles, where no cheapest path exists.
+
+**History.** Edsger Dijkstra designed it in about twenty minutes in 1956, sitting at a café in Amsterdam, and published it in 1959. When every move costs the same, the priority queue hands cells back in the order they were found, and Dijkstra becomes BFS.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **weighted graph** gives every edge a **cost**. Here: length (1 or √2) times the price per metre of the cell you enter.
+- **Dijkstra's algorithm** explores the frontier cell with the lowest **cost so far** (g) first, using a **priority queue** (`heapq`).
+- When it finds a cheaper route to a cell, it updates the cost and the parent arrow.
+- A cell's cost is final when it leaves the queue, so the path to the goal is the **cheapest**, which isn't always the one with the fewest moves.
+
+</Recap>
+
+Next: Dijkstra searches in every direction, even away from the goal. A* gives it a sense of direction.

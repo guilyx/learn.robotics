@@ -1,0 +1,312 @@
+## Cells become *nodes*
+
+In the last chapter the robot built a map: a grid of cells, each one free or occupied. Now it wants to drive from where it is to somewhere else. Which cells should it drive through?
+
+To answer that, a planner throws away everything except two facts: where the robot can be, and which of those places it can reach in one move.
+
+- Each free cell becomes a **node**: a place the robot can be.
+- Each move between two neighbouring free cells becomes an **edge**.
+
+Nodes joined by edges make a **graph**. A wall is a missing node, with no edges in or out.
+
+<GridGraph />
+
+Switch between Map and Graph, drag the robot, and tap a few cells to add walls. Every wall you add takes away a node and all of its edges.
+
+<KeyIdea>
+To a planner, a map is a *graph*: places, and the moves between them.
+</KeyIdea>
+
+<Analogy title="A metro map">
+A metro map leaves out the streets, the buildings and most of the distances. It keeps the stations and which ones are connected. That's enough to plan a trip across the city. A planner's graph is the same kind of drawing for a robot.
+</Analogy>
+
+---
+
+## Four neighbours or *eight*
+
+Which cells count as neighbours is a choice you make.
+
+- With **4-connectivity** the robot moves up, down, left or right.
+- With **8-connectivity** it can also move diagonally.
+
+<Predict
+  question="On an empty 5 × 5 grid with four neighbours, how many moves does it take to get from one corner to the opposite corner?"
+  min={0}
+  max={16}
+  step={1}
+  unit=" moves"
+  answer={8}
+  tolerance={0}
+  explain="Four moves across and four moves down, in any order: 8 moves. With diagonals allowed it takes 4."
+/>
+
+Diagonals need one extra rule. Picture two walls that touch only at their corners. A diagonal move between them would scrape both corners, and a real robot can't squeeze through a gap of zero width. So a diagonal move is only allowed when both cells beside it are free. Moving diagonally past a wall is called **cutting the corner**, and planners forbid it.
+
+<UnderTheHood title="A grid never stores its edges">
+Many graphs are stored as an **adjacency list**: for every node, a list of the nodes it connects to. A road map, say, has to be stored that way. A grid doesn't need it. The neighbours of cell (r, c) are always (r − 1, c), (r + 1, c), (r, c − 1) and (r, c + 1), plus the four diagonals for 8-connectivity, so you work them out when you need them and skip any that are walls or off the map. A graph described by a rule instead of a list is called an **implicit graph**. A 1000 × 1000 grid has a million nodes and nearly two million 4-connected edges, and you store none of the edges.
+</UnderTheHood>
+
+---
+
+## Neighbours *in code*
+
+In Python, a grid is a 2D array of 0s (free) and 1s (wall). A cell is a pair `(row, column)`, counted from 0 at the top left, like a table. `grid[r][c]` tells you what's there.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+def make_grid(rows):
+    """Turn a list of strings into a grid: '#' is a wall (1), anything else is free (0)."""
+    return np.array([[1 if ch == "#" else 0 for ch in row] for row in rows])
+
+def _tint(colour, amount):
+    bg = np.array(to_rgb(plt.rcParams["axes.facecolor"]))
+    return amount * np.array(to_rgb(colour)) + (1 - amount) * bg
+
+def show(grid, path=None, explored=(), title=None):
+    """Draw the grid (row 0 at the top), any explored cells and a path of (row, col) cells."""
+    grid = np.asarray(grid)
+    orange = plt.rcParams["axes.prop_cycle"].by_key()["color"][2]
+    img = np.zeros(grid.shape + (3,))
+    img[:] = _tint(orange, 0.0)
+    for r, c in explored:
+        img[r, c] = _tint(orange, 0.22)
+    img[grid == 1] = _tint(plt.rcParams["text.color"], 0.55)
+    rows, cols = grid.shape
+    fig, ax = plt.subplots(figsize=(min(9, 0.55 * cols + 1), min(6, 0.55 * rows + 0.9)))
+    ax.imshow(img, interpolation="nearest")
+    ax.set_xticks(np.arange(-0.5, cols, 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, rows, 1), minor=True)
+    ax.grid(which="minor", color=plt.rcParams["grid.color"], linewidth=0.8)
+    ax.grid(which="major", visible=False)
+    ax.tick_params(which="minor", length=0)
+    ax.set_xlabel("column")
+    ax.set_ylabel("row")
+    if path:
+        ax.plot([c for r, c in path], [r for r, c in path], "-o", color=orange, markersize=4, linewidth=2.5)
+        ax.plot(path[0][1], path[0][0], "o", color=plt.rcParams["text.color"], markersize=11)
+        ax.plot(path[-1][1], path[-1][0], "*", color="C0", markersize=16)
+    if title:
+        ax.set_title(title)
+    return ax
+
+# the small map used in this lesson (also built in the first cell, so you can see it)
+rows = [
+    "S....#......",
+    ".###.#.####.",
+    "...#...#....",
+    "##.#####.##.",
+    "...........G",
+]
+grid = make_grid(rows)
+```
+
+```python run title="A small map"
+rows = [
+    "S....#......",
+    ".###.#.####.",
+    "...#...#....",
+    "##.#####.##.",
+    "...........G",
+]
+grid = make_grid(rows)
+print(grid)
+print("size:", len(grid), "rows by", len(grid[0]), "columns")
+print("is (1, 2) a wall?", grid[1][2] == 1)
+print("is (2, 2) a wall?", grid[2][2] == 1)
+```
+
+Write the function that lists a cell's free neighbours, with four-connectivity. Watch the edges of the map: in Python, `grid[-1]` is the *last* row, not an error, so you have to check the bounds yourself.
+
+```python exercise title="neighbours(cell, grid)" hint="Loop over the four moves (-1, 0), (1, 0), (0, -1), (0, 1). For each, compute nr, nc. Keep it only if 0 <= nr < len(grid), 0 <= nc < len(grid[0]) and grid[nr][nc] == 0."
+def neighbours(cell, grid):
+    r, c = cell
+    out = []
+    # add every free cell up, down, left or right of (r, c) that is inside the grid
+    ...
+    return out
+```
+
+```python tests
+_g = make_grid(["...", ".#.", "..."])
+assert sorted(neighbours((0, 0), _g)) == [(0, 1), (1, 0)], "the top-left corner (0, 0) should have two neighbours: (0, 1) and (1, 0). Check you don't wrap round with negative indices"
+assert sorted(neighbours((0, 1), _g)) == [(0, 0), (0, 2)], "(1, 1) is a wall, so (0, 1) should only reach (0, 0) and (0, 2)"
+assert sorted(neighbours((2, 2), _g)) == [(1, 2), (2, 1)], "the bottom-right corner (2, 2) should reach (1, 2) and (2, 1) and nothing off the map"
+assert all(isinstance(n, tuple) for n in neighbours((1, 0), _g)), "return the neighbours as (row, col) tuples"
+assert sorted(neighbours((4, 5), grid)) == [(4, 4), (4, 6)], "on the small map, (4, 5) is on the bottom row with a wall above it: only (4, 4) and (4, 6)"
+```
+
+```python solution
+def neighbours(cell, grid):
+    r, c = cell
+    out = []
+    for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+        nr, nc = r + dr, c + dc
+        if 0 <= nr < len(grid) and 0 <= nc < len(grid[0]) and grid[nr][nc] == 0:
+            out.append((nr, nc))
+    return out
+```
+
+---
+
+## Search in *rings*
+
+Now the search. **Breadth-first search** (BFS) starts at the robot and works outwards:
+
+1. Find every cell one move away.
+2. Then every cell two moves away.
+3. Then three, and so on, until it reaches the goal.
+
+The cells it has found but not yet looked beyond are the **frontier**. BFS keeps them in a **queue**: the first cell found is the first one explored. That rule is what makes it spread in rings.
+
+<BFSGrid />
+
+Press Run. The number in each cell is how many moves it is from the robot. Then add walls and drag the target: the rings bend round the walls, and with four neighbours the default path takes 16 moves. Switch to eight neighbours and it drops to 11.
+
+<Quiz
+  question="BFS has just started exploring the cells that are 6 moves from the robot. Which of these must be true?"
+  options={["Every cell 5 or fewer moves away has already been found", "The goal is 6 moves away", "Every cell on the frontier is 6 moves away"]}
+  answer={0}
+  feedback={[null, "Not necessarily. The goal could be further away; BFS keeps going until it gets there.", "Close, but the frontier can hold two rings at once. While it explores the 6s, the new cells it finds (7 moves away) join the back of the queue."]}
+  explain="BFS finishes each ring before it starts the next, so every cell 5 or fewer moves away was found before any 6 was explored."
+/>
+
+<Analogy title="Ripples in a pond">
+Drop a stone in a pond and the ripple reaches everything 1 m away before anything 2 m away. BFS is a ripple that flows round walls instead of through them.
+</Analogy>
+
+---
+
+## Follow the *arrows* back
+
+Rings tell you how far the goal is, but not how to get there. So whenever BFS finds a new cell, it also writes down which cell it came from: the new cell's **parent**. That's one arrow per cell, pointing one move back towards the robot.
+
+Once BFS reaches the goal, follow the arrows: the goal, its parent, that cell's parent, and so on until you reach the robot. Reverse that list and you have the path.
+
+<BFSGrid arrows done />
+
+Drag the target anywhere. Every cell's arrow points one move closer to the robot, so following arrows from any explored cell leads home in the fewest moves. One search found the way to every cell it explored, not only to the goal.
+
+<KeyIdea>
+BFS explores in rings and leaves one *parent arrow* per cell. Follow the arrows back from the goal to get the path.
+</KeyIdea>
+
+<UnderTheHood title="The queue and the parent table">
+Python's `collections.deque` is a queue: `append` adds to the back and `popleft` takes from the front, both in constant time. (A plain list's `pop(0)` has to shift every other item along, which gets slow on big maps.)
+
+The parent table is a dictionary, `parent[cell] = the cell it came from`, with `parent[start] = None`. It does a second job: a cell is in `parent` exactly when BFS has already found it, so checking `n not in parent` stops BFS from adding the same cell twice.
+</UnderTheHood>
+
+---
+
+## BFS *in code*
+
+Here is BFS with two gaps for you to fill: recording each new cell's parent, and walking the arrows back from the goal.
+
+```python exercise title="bfs(grid, start, goal)" hint="In the loop: if n not in parent, set parent[n] = cell and frontier.append(n). After the loop: start with path = [goal], keep appending parent[path[-1]] until path[-1] == start, then path.reverse()."
+from collections import deque
+
+def bfs(grid, start, goal):
+    frontier = deque([start])
+    parent = {start: None}
+    while frontier:
+        cell = frontier.popleft()
+        if cell == goal:
+            break
+        for n in neighbours(cell, grid):
+            # if n is new, remember where it came from and add it to the frontier
+            ...
+    if goal not in parent:
+        return None   # the goal can't be reached
+    # walk back from the goal along the parent arrows, then reverse
+    path = [goal]
+    ...
+    return path
+```
+
+```python tests
+_p = bfs(make_grid(["....", "...."]), (0, 0), (0, 3))
+assert _p is not None, "bfs returned None on an empty map: is the goal being added to parent?"
+assert _p == [(0, 0), (0, 1), (0, 2), (0, 3)], f"on an empty strip, the path from (0, 0) to (0, 3) is three moves right, but got {_p}"
+_p = bfs(grid, (0, 0), (4, 11))
+assert _p[0] == (0, 0) and _p[-1] == (4, 11), "the path should start at the start and end at the goal (did you reverse it?)"
+assert len(_p) - 1 == 15, f"on the small map the fewest moves from S to G is 15, but your path has {len(_p) - 1}"
+assert all(abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1 for a, b in zip(_p, _p[1:])), "each step of the path should move to a neighbouring cell"
+assert all(grid[r][c] == 0 for r, c in _p), "the path goes through a wall"
+assert bfs(grid, (2, 4), (2, 4)) == [(2, 4)], "if the start is the goal, the path is [start] on its own"
+assert bfs(make_grid([".#."]), (0, 0), (0, 2)) is None, "if a wall cuts the goal off, return None"
+```
+
+```python solution
+from collections import deque
+
+def bfs(grid, start, goal):
+    frontier = deque([start])
+    parent = {start: None}
+    while frontier:
+        cell = frontier.popleft()
+        if cell == goal:
+            break
+        for n in neighbours(cell, grid):
+            if n not in parent:
+                parent[n] = cell
+                frontier.append(n)
+    if goal not in parent:
+        return None
+    path = [goal]
+    while path[-1] != start:
+        path.append(parent[path[-1]])
+    path.reverse()
+    return path
+```
+
+Once your tests pass, plan across the small map.
+
+```python run title="Plan across the small map"
+path = bfs(grid, (0, 0), (4, 11))
+print(f"{len(path) - 1} moves:", path)
+show(grid, path, title="Fewest moves from S to G")
+plt.show()
+```
+
+<DeepDive title="Why BFS finds the fewest moves, and what it costs">
+**Claim:** when BFS first finds a cell, it has found it by a route with the fewest possible moves. By induction on the distance $d$: the start is found at $d = 0$. Every cell at distance $d + 1$ has a neighbour at distance $d$. All distance-$d$ cells are explored before any distance-$(d+1)$ cell (the queue is first in, first out), so each cell at distance $d + 1$ is found while exploring some distance-$d$ cell, and gets a parent one move closer to the start. Following parents therefore takes exactly $d + 1$ moves, the minimum.
+
+**Cost:** each cell enters the queue at most once and each edge is checked at most twice, so BFS takes $O(V + E)$ time for $V$ nodes and $E$ edges, which on a grid is $O(\text{cells})$. Memory is the parent table plus the frontier, also $O(V)$.
+
+**Relatives:** depth-first search uses a stack instead of a queue. It finds *a* path, often a long winding one, so planners rarely use it. **Bidirectional BFS** grows rings from both ends and stops when they meet. Two rings of radius $d/2$ cover far fewer cells than one of radius $d$, which pays off on big maps.
+</DeepDive>
+
+---
+
+## Fewest moves isn't *shortest*
+
+Switch the BFS visual to eight neighbours and it goes diagonally without a second thought. It counts every move as one. But a diagonal move is longer than a straight one: across a square cell 1 m wide, the diagonal is √2 ≈ 1.41 m.
+
+<Quiz
+  question="Two paths both take 4 moves on a grid of 1 m cells. Path A is 4 straight moves; path B is 4 diagonal moves. Which one does BFS prefer?"
+  options={["A, because it's shorter", "B, because diagonals are faster", "Neither: both take 4 moves, so BFS sees them as equally good"]}
+  answer={2}
+  feedback={["A is shorter (4 m against 5.66 m), but BFS never measures length. It only counts moves.", "Diagonals are longer, not faster. And BFS doesn't look at length at all.", null]}
+  explain="A is 4 m long and B is 4 × 1.41 = 5.66 m, but BFS only counts moves. Whichever it happens to find first wins. To care about length, the search needs to know what each move costs."
+/>
+
+BFS answers "fewest moves". A robot usually wants "shortest" or "quickest", and a move through mud is slower than a move on a smooth floor. For that, every edge needs a cost.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A grid map becomes a **graph**: free cells are **nodes**, moves between neighbours are **edges**.
+- **4-connectivity** allows up, down, left and right; **8-connectivity** adds diagonals, but never by **cutting a corner**.
+- **Breadth-first search** explores in rings using a first-in, first-out **queue**. The cells waiting to be explored are the **frontier**.
+- Each cell remembers its **parent**. Follow the parents back from the goal to get the path with the fewest moves.
+
+</Recap>
+
+Next: give every move a cost, and find the cheapest path instead of the one with the fewest moves.

@@ -1,0 +1,453 @@
+## Project: Warehouse route *planner*
+
+<Brief
+  goal="Write A* for a warehouse robot, check how much work its guess saves over Dijkstra, and straighten its route into a few long runs."
+  time="30 min"
+  skills={["Grids as graphs", "A*", "Heuristics", "Path smoothing"]}
+>
+
+A small warehouse robot carries totes from a packing dock to pick spots between the shelves. The floor is a grid of 1 m cells: 0 is free floor, 1 is shelving. The robot may move to any of its 8 neighbours, but never diagonally past the corner of a shelf. Your planner has to find the cheapest route every time, and the tests check that against a reference.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import math
+import heapq
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+WAREHOUSE = [
+    "............................",
+    "............................",
+    "..#######..#######..#######.",
+    "..#######..#######..#######.",
+    "............................",
+    "............................",
+    "..#######..#######..#######.",
+    "..#######..#######..#######.",
+    "............................",
+    "............................",
+    "..#######..#######..#######.",
+    "..#######..#######..#######.",
+    "............................",
+    "............................",
+    "#####################.......",
+    "............................",
+]
+grid = np.array([[1 if ch == "#" else 0 for ch in row] for row in WAREHOUSE])
+
+DOCK = (15, 26)
+PICKS = {"A": (4, 4), "B": (9, 14), "C": (1, 22), "D": (12, 8), "E": (5, 25)}
+
+def zero(a, b):
+    """No guess: A* with this heuristic is Dijkstra."""
+    return 0.0
+
+def _free(g, r, c):
+    return 0 <= r < len(g) and 0 <= c < len(g[0]) and g[r][c] == 0
+
+def _legal_moves(g, cell):
+    """The reference move rule, used only by the tests."""
+    r, c = cell
+    out = {}
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if (dr or dc) and _free(g, r + dr, c + dc):
+                if dr and dc and not (_free(g, r + dr, c) and _free(g, r, c + dc)):
+                    continue
+                out[(r + dr, c + dc)] = math.sqrt(2) if dr and dc else 1.0
+    return out
+
+def _reference_cost(g, start, goal):
+    """Cheapest cost from start to goal, by a separate Dijkstra. Used only by the tests."""
+    best = {start: 0.0}
+    heap = [(0.0, start)]
+    while heap:
+        d, cell = heapq.heappop(heap)
+        if cell == goal:
+            return d
+        if d > best[cell]:
+            continue
+        for n, step in _legal_moves(g, cell).items():
+            if d + step < best.get(n, math.inf):
+                best[n] = d + step
+                heapq.heappush(heap, (d + step, n))
+    return math.inf
+
+def _ref_line_of_sight(a, b, g):
+    n = int(math.ceil(max(abs(b[0] - a[0]), abs(b[1] - a[1])) * 20)) + 1
+    for k in range(n + 1):
+        y = a[0] + (b[0] - a[0]) * k / n
+        x = a[1] + (b[1] - a[1]) * k / n
+        if g[int(math.floor(y + 0.5))][int(math.floor(x + 0.5))] == 1:
+            return False
+    return True
+
+def length(points):
+    """Straight-line length of a list of (row, col) waypoints, in metres."""
+    return sum(math.dist(p, q) for p, q in zip(points, points[1:]))
+
+def _tint(colour, amount):
+    bg = np.array(to_rgb(plt.rcParams["axes.facecolor"]))
+    return amount * np.array(to_rgb(colour)) + (1 - amount) * bg
+
+def show_route(path=None, smoothed=None, title=None):
+    """Draw the warehouse, an A* path (dashed) and a smoothed route (solid)."""
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    img = np.zeros(grid.shape + (3,))
+    img[:] = _tint(cycle[2], 0.0)
+    img[grid == 1] = _tint(plt.rcParams["text.color"], 0.5)
+    fig, ax = plt.subplots(figsize=(9, 5.6))
+    ax.imshow(img, interpolation="nearest")
+    ax.set_xticks(np.arange(-0.5, grid.shape[1], 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, grid.shape[0], 1), minor=True)
+    ax.grid(which="minor", color=plt.rcParams["grid.color"], linewidth=0.6)
+    ax.grid(which="major", visible=False)
+    ax.tick_params(which="minor", length=0)
+    if path:
+        ax.plot([c for r, c in path], [r for r, c in path], "--", color=plt.rcParams["axes.labelcolor"], linewidth=1.8, label=f"A* path, {len(path) - 1} moves")
+    if smoothed:
+        ax.plot([c for r, c in smoothed], [r for r, c in smoothed], "-o", color=cycle[2], linewidth=3, markersize=6, label=f"smoothed, {len(smoothed) - 1} straight runs")
+    ax.plot(DOCK[1], DOCK[0], "s", color=plt.rcParams["text.color"], markersize=11)
+    for name, (r, c) in PICKS.items():
+        ax.plot(c, r, "*", color=cycle[0], markersize=13)
+        ax.annotate(name, (c, r), textcoords="offset points", xytext=(7, 5), color=cycle[0], fontweight="bold")
+    if path or smoothed:
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), ncol=2)
+    if title:
+        ax.set_title(title)
+    return ax
+```
+
+---
+
+<Milestone n={1} title="Moves without cutting corners" />
+
+Here's the warehouse: long shelves (grey) with aisles between them, the packing dock (the square, bottom right) and five pick spots, A to E. Cells are `(row, col)`, row 0 at the top. The shelves on this map are already drawn a little wider than the real ones, by the robot's radius, so the robot can drive along any line through free cells without scraping a shelf.
+
+```python run autorun title="The warehouse"
+print(grid.shape[0], "rows by", grid.shape[1], "columns;", int((grid == 0).sum()), "free cells")
+show_route(title="The warehouse")
+plt.show()
+```
+
+First, the moves. Return every legal move out of a cell as a `(next_cell, cost)` pair. Straight moves cost 1. Diagonal moves cost √2, and are only allowed when both cells beside the diagonal are free.
+
+```python exercise title="neighbours(cell, grid)" hint="Write a helper free(r, c) that checks the bounds and grid[r][c] == 0. Add the four straight moves that are free, with cost 1.0. Add each diagonal (dr, dc) only if free(r + dr, c + dc), free(r + dr, c) and free(r, c + dc) are all true, with cost math.sqrt(2)."
+import math
+
+def neighbours(cell, grid):
+    r, c = cell
+    out = []
+    # straight moves cost 1.0; diagonals cost math.sqrt(2) and need both side cells free
+    ...
+    return out
+```
+
+```python tests
+_empty = np.zeros((3, 3), dtype=int)
+_n = sorted(neighbours((1, 1), _empty))
+assert len(_n) == 8, f"the middle of an empty 3 × 3 grid has 8 neighbours, got {len(_n)}"
+assert sum(1 for _, k in _n if abs(k - 1) < 1e-9) == 4 and sum(1 for _, k in _n if abs(k - math.sqrt(2)) < 1e-9) == 4, "four straight moves should cost 1 and four diagonals should cost √2"
+assert len(neighbours((0, 0), _empty)) == 3, "a corner of an empty grid has 3 neighbours: right, down and the diagonal"
+assert [n for n, _ in neighbours((0, 0), np.array([[0, 1], [0, 0]]))] == [(1, 0)], "with a shelf to the right, the diagonal to (1, 1) would cut its corner: only (1, 0) is allowed"
+assert neighbours((0, 0), np.array([[0, 1], [1, 0]])) == [], "two shelves touching at a corner leave no way out of (0, 0)"
+_w = dict(neighbours((4, 2), grid))
+assert set(_w) == set(_legal_moves(grid, (4, 2))), f"in the warehouse, (4, 2) should have neighbours {sorted(_legal_moves(grid, (4, 2)))}, got {sorted(_w)}"
+```
+
+```python solution
+import math
+
+def neighbours(cell, grid):
+    r, c = cell
+    rows, cols = len(grid), len(grid[0])
+
+    def free(rr, cc):
+        return 0 <= rr < rows and 0 <= cc < cols and grid[rr][cc] == 0
+
+    out = []
+    for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+        if free(r + dr, c + dc):
+            out.append(((r + dr, c + dc), 1.0))
+    for dr, dc in [(-1, -1), (-1, 1), (1, -1), (1, 1)]:
+        if free(r + dr, c + dc) and free(r + dr, c) and free(r, c + dc):
+            out.append(((r + dr, c + dc), math.sqrt(2)))
+    return out
+```
+
+---
+
+<Milestone n={2} title="A guess that never overestimates" />
+
+With 8 neighbours and these costs, the **octile** distance is exactly the cost of the cheapest route on an empty floor. Shelves can only make the real route longer, so it never overestimates.
+
+```python exercise title="octile(a, b)" hint="dr = abs(a[0] - b[0]), dc = abs(a[1] - b[1]); return max(dr, dc) + (math.sqrt(2) - 1) * min(dr, dc)."
+import math
+
+def octile(a, b):
+    # cost from a to b on an empty floor: diagonals first, then straight
+    ...
+```
+
+```python tests
+assert abs(octile((0, 0), (0, 7)) - 7) < 1e-9, "7 cells along a row should be 7"
+assert abs(octile((0, 0), (4, 4)) - 4 * math.sqrt(2)) < 1e-9, "4 rows and 4 columns away is 4 diagonals: 5.66"
+assert abs(octile(DOCK, PICKS["A"]) - (22 + 11 * (math.sqrt(2) - 1))) < 1e-9, "from the dock to pick A (11 rows, 22 columns) should be 22 + 0.414 × 11 = 26.56"
+assert abs(octile(PICKS["A"], DOCK) - octile(DOCK, PICKS["A"])) < 1e-9, "the guess should be the same in both directions"
+for _name, _p in PICKS.items():
+    assert octile(DOCK, _p) <= _reference_cost(grid, DOCK, _p) + 1e-9, f"your guess overestimates the route to pick {_name}"
+```
+
+```python solution
+import math
+
+def octile(a, b):
+    dr = abs(a[0] - b[0])
+    dc = abs(a[1] - b[1])
+    return max(dr, dc) + (math.sqrt(2) - 1) * min(dr, dc)
+```
+
+---
+
+<Milestone n={3} title="Follow the parents home" />
+
+A* will record a `parent` for every cell it reaches, with `parent[start] = None`. Write the function that turns that table into a path: start at the goal, follow the parents until you hit `None`, and return the cells in order from start to goal.
+
+```python exercise title="reconstruct(parent, goal)" hint="path = [goal]; while parent[path[-1]] is not None: path.append(parent[path[-1]]). Then reverse it."
+def reconstruct(parent, goal):
+    # the list of cells from the start (whose parent is None) to the goal
+    ...
+```
+
+```python tests
+_par = {(0, 0): None, (0, 1): (0, 0), (1, 2): (0, 1), (2, 2): (1, 2), (5, 5): (0, 0)}
+assert reconstruct(_par, (2, 2)) == [(0, 0), (0, 1), (1, 2), (2, 2)], f"expected [(0, 0), (0, 1), (1, 2), (2, 2)], got {reconstruct(_par, (2, 2))}"
+assert reconstruct(_par, (0, 0)) == [(0, 0)], "the start on its own is a path of one cell"
+assert reconstruct(_par, (5, 5)) == [(0, 0), (5, 5)], "follow only the goal's own chain of parents"
+```
+
+```python solution
+def reconstruct(parent, goal):
+    path = [goal]
+    while parent[path[-1]] is not None:
+        path.append(parent[path[-1]])
+    path.reverse()
+    return path
+```
+
+---
+
+<Milestone n={4} title="A* through the aisles" />
+
+Now the planner. Use a `heapq` of `(f, cell)` with `f = g + h(cell, goal)`, your `neighbours` for the moves and your `reconstruct` for the path. Return `(path, cost, explored)`, where `explored` is the number of cells taken off the heap and expanded (count the goal too). If the goal can't be reached, return `(None, math.inf, explored)`.
+
+```python exercise title="astar(grid, start, goal, h)" hint="Keep g = {start: 0.0}, parent = {start: None} and a set of explored cells. Pop (f, cell); skip it if already explored; add it; if it's the goal, return reconstruct(parent, goal), g[goal], len(explored). For each (n, step) in neighbours(cell, grid): if n is new or g[cell] + step < g[n], update g[n] and parent[n] and push (g[n] + h(n, goal), n)."
+import heapq
+import math
+
+def astar(grid, start, goal, h):
+    frontier = [(h(start, goal), start)]
+    g = {start: 0.0}
+    parent = {start: None}
+    explored = set()
+    # pop the smallest f, expand it, relax its neighbours, until the goal comes off the heap
+    ...
+    return None, math.inf, len(explored)
+```
+
+```python tests
+for _name, _p in PICKS.items():
+    _path, _cost, _n = astar(grid, DOCK, _p, octile)
+    _ref = _reference_cost(grid, DOCK, _p)
+    assert _path is not None, f"no path found from the dock to pick {_name}, but one exists"
+    assert _path[0] == DOCK and _path[-1] == _p, f"the path to pick {_name} should start at the dock and end at the pick"
+    assert all(b in _legal_moves(grid, a) for a, b in zip(_path, _path[1:])), f"the path to pick {_name} makes an illegal move (through a shelf or across a corner)"
+    _sum = sum(_legal_moves(grid, a)[b] for a, b in zip(_path, _path[1:]))
+    assert abs(_sum - _cost) < 1e-6, f"for pick {_name}, the cost you return ({_cost:.2f}) doesn't match the moves in your path ({_sum:.2f})"
+    assert abs(_cost - _ref) < 1e-6, f"the cheapest route to pick {_name} costs {_ref:.2f}, but yours costs {_cost:.2f}"
+_p0, _c0, _n0 = astar(grid, DOCK, PICKS["A"], zero)
+_p1, _c1, _n1 = astar(grid, DOCK, PICKS["A"], octile)
+assert abs(_c0 - _c1) < 1e-6, "with h = zero (Dijkstra) and with octile you should get the same cost"
+assert _n1 < _n0, f"with the octile guess A* should explore fewer cells than Dijkstra, but explored {_n1} against {_n0}"
+assert astar(grid, (0, 0), (0, 0), octile)[:2] == ([(0, 0)], 0.0), "planning from a cell to itself should give ([start], 0.0)"
+_boxed = np.array([[0, 1, 0], [1, 1, 0], [0, 0, 0]])
+_r = astar(_boxed, (0, 0), (2, 2), octile)
+assert _r[0] is None and _r[1] == math.inf, "if the goal can't be reached, return (None, math.inf, explored)"
+```
+
+```python solution
+import heapq
+import math
+
+def astar(grid, start, goal, h):
+    frontier = [(h(start, goal), start)]
+    g = {start: 0.0}
+    parent = {start: None}
+    explored = set()
+    while frontier:
+        f, cell = heapq.heappop(frontier)
+        if cell in explored:
+            continue
+        explored.add(cell)
+        if cell == goal:
+            return reconstruct(parent, goal), g[goal], len(explored)
+        for n, step in neighbours(cell, grid):
+            new_cost = g[cell] + step
+            if n not in g or new_cost < g[n]:
+                g[n] = new_cost
+                parent[n] = cell
+                heapq.heappush(frontier, (new_cost + h(n, goal), n))
+    return None, math.inf, len(explored)
+```
+
+Try it on the furthest pick.
+
+```python run title="Plan to pick A"
+path, cost, explored = astar(grid, DOCK, PICKS["A"], octile)
+print(f"dock to pick A: {len(path) - 1} moves, {cost:.2f} m, explored {explored} cells")
+show_route(path, title="A* from the dock to pick A")
+plt.show()
+```
+
+---
+
+<Milestone n={5} title="What did the guess save?" />
+
+Dijkstra is A* with `zero` as the guess. Plan every pick both ways and count the cells each one explores.
+
+```python run title="Dijkstra against A*, every pick"
+total_d = total_a = 0
+print("pick   cost (m)   Dijkstra explored   A* explored")
+for name, p in PICKS.items():
+    _, cost_d, n_d = astar(grid, DOCK, p, zero)
+    _, cost_a, n_a = astar(grid, DOCK, p, octile)
+    assert abs(cost_d - cost_a) < 1e-9
+    total_d += n_d
+    total_a += n_a
+    print(f"  {name}      {cost_a:6.2f}   {n_d:17}   {n_a:11}")
+print(f"total             {total_d:17}   {total_a:11}   ({100 * total_a / total_d:.0f}% of Dijkstra's work)")
+```
+
+Same costs every time, as they must be. With the solution code, Dijkstra explores 777 cells over the five picks and A* 249, about a third. Pick A, at the far end of the warehouse, shows it best: Dijkstra explores 266 of the 301 free cells, nearly all of them, while A* explores 100. Pick D saves the most in proportion: the aisle along row 12 leads almost straight there, and A* explores 19 cells against Dijkstra's 160. (If your counts differ by a few, that's tie-breaking: cells with equal f can come off the heap in a different order.)
+
+---
+
+<Milestone n={6} title="Can the robot see it?" />
+
+The A* path is a staircase of 1 m moves. The robot would rather drive long straight runs. The first tool for that is a **line-of-sight** check: can the robot drive in a straight line from cell `a` to cell `b` without crossing a shelf?
+
+Walk along the segment between the two cell centres in small steps, a tenth of a cell or less. At each point `(y, x)`, the cell it's in is `(floor(y + 0.5), floor(x + 0.5))`. If any of those cells is a shelf, there's no line of sight. (Use `math.floor(v + 0.5)` rather than `round`: Python rounds 0.5 to the nearest even number, so `round(2.5)` is 2.)
+
+```python exercise title="line_of_sight(a, b, grid)" hint="n = int(math.ceil(max(abs(b[0] - a[0]), abs(b[1] - a[1])) * 10)) + 1. For k in range(n + 1): t = k / n, y = a[0] + t * (b[0] - a[0]), x = a[1] + t * (b[1] - a[1]); if grid[math.floor(y + 0.5)][math.floor(x + 0.5)] == 1, return False. After the loop, return True."
+import math
+
+def line_of_sight(a, b, grid):
+    # True if the straight segment between the centres of cells a and b crosses no shelf
+    ...
+```
+
+```python tests
+assert line_of_sight((4, 0), (4, 27), grid) is True, "row 4 is an aisle the whole way across: (4, 0) to (4, 27) should be clear"
+assert line_of_sight((1, 3), (4, 3), grid) is False, "(1, 3) to (4, 3) goes straight through the shelf in rows 2 and 3"
+assert line_of_sight((0, 0), (1, 27), grid) is True, "a long shallow line along the top aisle should be clear"
+assert line_of_sight((8, 1), (5, 10), grid) is False, "(8, 1) to (5, 10) clips the shelf in rows 6 and 7"
+assert line_of_sight((12, 4), (12, 5), grid) is True, "two neighbouring free cells can always see each other"
+assert line_of_sight((15, 26), (12, 21), grid) is True, "from the dock you can see (12, 21) through the gap in the wall"
+assert line_of_sight((15, 26), (13, 10), grid) is False, "(15, 26) to (13, 10) runs into the wall along row 14"
+```
+
+```python solution
+import math
+
+def line_of_sight(a, b, grid):
+    n = int(math.ceil(max(abs(b[0] - a[0]), abs(b[1] - a[1])) * 10)) + 1
+    for k in range(n + 1):
+        t = k / n
+        y = a[0] + t * (b[0] - a[0])
+        x = a[1] + t * (b[1] - a[1])
+        if grid[math.floor(y + 0.5)][math.floor(x + 0.5)] == 1:
+            return False
+    return True
+```
+
+---
+
+<Milestone n={7} title="Straighten the route" />
+
+Now the shortcut smoothing from the last lesson. Start at the first waypoint. Look for the furthest later waypoint you can see, and jump straight to it. Repeat from there until you reach the goal. The result is a short list of waypoints joined by straight runs.
+
+```python exercise title="smooth(path, grid)" hint="out = [path[0]]; i = 0. While i < len(path) - 1: set j = len(path) - 1, and while j > i + 1 and not line_of_sight(path[i], path[j], grid), decrease j. Append path[j] and set i = j. Return out."
+def smooth(path, grid):
+    # keep only the waypoints you need: from each one, jump to the furthest one in sight
+    ...
+```
+
+```python tests
+_straight = [(4, c) for c in range(10)]
+assert smooth(_straight, grid) == [(4, 0), (4, 9)], "a straight path along a clear aisle should shrink to its two ends"
+for _name, _p in PICKS.items():
+    _path, _cost, _ = astar(grid, DOCK, _p, octile)
+    _s = smooth(_path, grid)
+    assert _s[0] == DOCK and _s[-1] == _p, f"the smoothed route to pick {_name} should still start at the dock and end at the pick"
+    assert all(q in _path for q in _s), f"the smoothed route to pick {_name} should only use waypoints from the A* path"
+    assert all(line_of_sight(a, b, grid) for a, b in zip(_s, _s[1:])), f"every straight run of the route to pick {_name} needs line of sight"
+    assert len(_s) < len(_path), f"smoothing should remove waypoints from the route to pick {_name}"
+    assert length(_s) <= _cost + 1e-9, f"the smoothed route to pick {_name} should be no longer than the A* path"
+```
+
+```python solution
+def smooth(path, grid):
+    out = [path[0]]
+    i = 0
+    while i < len(path) - 1:
+        j = len(path) - 1
+        while j > i + 1 and not line_of_sight(path[i], path[j], grid):
+            j -= 1
+        out.append(path[j])
+        i = j
+    return out
+```
+
+Now plan and smooth the route to pick A, and draw it.
+
+```python run title="The route to pick A"
+path, cost, _ = astar(grid, DOCK, PICKS["A"], octile)
+route = smooth(path, grid)
+print(f"A* path:  {len(path) - 1} moves, {cost:.2f} m")
+print(f"smoothed: {len(route) - 1} straight runs, {length(route):.2f} m")
+print("waypoints:", route)
+show_route(path, route, title="Dock to pick A")
+plt.show()
+```
+
+With the solution code, the 26 moves of the A* path become 5 straight runs, and the route gets 1.3 m shorter: 27.58 m instead of 28.90 m. Smoothing can beat A*'s "cheapest" path because it isn't limited to the eight grid directions.
+
+---
+
+## You built a *route planner*
+
+You turned a warehouse map into a graph with honest moves, wrote A* with an admissible guess, checked that it always finds the cheapest route, measured how much work the guess saves, and straightened the result into runs a robot can drive.
+
+<Recap>
+
+- `neighbours` defines the graph: 8 moves, √2 diagonals, no cutting past a shelf's corner.
+- `octile` is the cheapest cost on an empty floor, so it never overestimates and A* stays optimal.
+- `astar` explores the cell with the smallest **f = g + h** and rebuilds the path with `reconstruct`. On these picks it explored about a third of the cells Dijkstra did, for the same costs.
+- `line_of_sight` and `smooth` turn a staircase of grid moves into a few straight runs.
+
+</Recap>
+
+<Stretch>
+
+- Break ties towards the goal: push `(f, h, cell)` instead of `(f, cell)`. How many fewer cells does A* explore over the five picks?
+- Plan a whole shift: from the dock, visit all five picks and come back. Try visiting them in the order A to E, then always going to the nearest unvisited pick next. Which order is cheaper?
+- Add a slow zone: make moves into row 12 cost three times as much, and check that A* routes around it when that's cheaper. Is octile still admissible?
+- Try weighted A* with `h = lambda a, b: 2 * octile(a, b)`. Does it still find the cheapest routes on this map, and how many cells does it save?
+
+</Stretch>
+
+Next chapter: autonomous navigation. A plan is only a line on a map. You'll grow obstacles by the robot's size, follow the path with a controller, and dodge things the map didn't know about.
