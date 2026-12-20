@@ -1,0 +1,237 @@
+## A controller with a *memory*
+
+A P controller only looks at the error right now. Sitting 10 cm short on the ramp, it sees the same 10 cm every loop and pushes the same 2 N every loop, for ever.
+
+A person wouldn't do that. If you'd been pushing a cart up a hill and it hadn't reached the mark after a few seconds, you'd push harder. You'd remember that the error has been there a while.
+
+That memory is the **integral** term. Each loop, add the error (times $dt$) to a running total. The longer an error sits there, the bigger the total gets. Add a push proportional to that total:
+
+$$
+\text{I term} = K_i \times \text{(running total of error} \times dt)
+$$
+
+<PidPlayground terms="PI" kp={20} ki={0} />
+
+With $K_i = 0$ this is the P controller from the last lesson, 10 cm short after 8 seconds. Raise $K_i$ to 10. The violet I term grows while the cart sits short, the cart creeps up, and the gap closes to a few millimetres.
+
+Look at the I term at the end: it levels off at about 2 N. The error is now zero, so the P term pushes nothing. The I term has learned how hard the ramp pulls, and holds the cart there on its own.
+
+<Analogy title="Steering against a crosswind">
+Driving in a steady crosswind, you don't straighten the wheel and drift off the road. You hold a little steering into the wind, and you found that amount by noticing you kept drifting. The integral is that learned correction: whatever it takes to cancel a push that never goes away.
+</Analogy>
+
+---
+
+## Memory has a *price*
+
+The I term fixes the gap, but look at the overshoot readout. With $K_i = 0$ it's 32%. With $K_i = 10$ it's 45%. With $K_i = 20$ it's 68%, and the cart is still swinging after 8 seconds.
+
+<Quiz
+  question="Why does adding the I term make the cart overshoot more?"
+  options={["The I term has built up a big push during the climb, and it only shrinks once the error turns negative", "The I term reacts to how fast the cart is moving", "The I term makes the motor slower"]}
+  answer={0}
+  feedback={[null, "That's a different term, coming up next. The I term only cares how much error has piled up.", "The motor hasn't changed. Look at what the violet line is doing as the cart passes the target."]}
+  explain="During the climb the error is large and positive, so the running total grows. When the cart reaches the target the total is still big, so it keeps pushing. Only after the cart has gone past, making the error negative, does the total start to fall."
+/>
+
+The I term remembers the past, and the past was a long way short. By the time the cart arrives, the memory says "push harder", so it sails through. Too much $K_i$ and the loop swings, or even goes unstable.
+
+---
+
+## Looking *ahead*
+
+The third term looks at how fast the error is changing. If the cart is racing towards the target, the error is shrinking fast, so the **derivative** term pushes back, braking before the cart gets there.
+
+$$
+\text{D term} = K_d \times \frac{\text{change in error}}{dt}
+$$
+
+When the error is shrinking, that change is negative, so the D term is negative: a push against the motion. When nothing is moving, it's zero and stays out of the way.
+
+Put all three together and you have a **PID controller**, the most common controller in the world:
+
+$$
+u = K_p\, e + K_i \sum e\, dt + K_d\, \frac{\Delta e}{dt}
+$$
+
+<PidPlayground kp={40} ki={20} kd={0} />
+
+This one starts as a jumpy P and I controller: 59% overshoot, still swinging at 8 s. Raise $K_d$ to 10. Watch the yellow D term dip below zero as the cart rushes towards the target: that's the brake. Overshoot falls to 17% and the cart settles in under 5 seconds.
+
+<KeyIdea>
+P reacts to the *present* error, I to the past, D to where the error is heading.
+</KeyIdea>
+
+<Analogy title="A door closer">
+The arm at the top of a heavy door is a damper. Push the door slowly and it barely resists; slam it and it pushes back hard. It reacts to speed, not position, so the door still closes, just without banging. The D term is a damper for your controller.
+</Analogy>
+
+---
+
+## D *hates* noise
+
+The derivative has a weakness. It divides a small change by a small time step, and real sensors wobble. A reading that jitters by 3 mm from one loop to the next looks like the cart is moving at 0.3 m/s, then −0.3 m/s, then back again, a hundred times a second.
+
+<PidPlayground kp={40} ki={20} kd={10} showFilter />
+
+With 3 mm of sensor noise, the D term thrashes around by about 4 N on average, with spikes near 15 N, while the cart barely moves. That's a motor being shaken back and forth for nothing. Switch on the filter: the D term calms down to about half a newton.
+
+<DeepDive title="Taming the D term">
+**Filter it.** Pass the derivative through a first-order low-pass filter with time constant $T_f$:
+
+$$
+D \leftarrow D + \frac{dt}{T_f + dt}\left(\frac{\Delta e}{dt} - D\right)
+$$
+
+Here $T_f = 0.05$ s. A common rule is $T_f = T_d / N$ with $N$ between 2 and 20, where $T_d = K_d / K_p$. The filter adds a little lag, which is the price: too much filtering and the D term arrives too late to damp anything. Chapter 6 is all about filtering noisy signals.
+
+**Differentiate the measurement, not the error.** When the target jumps, the error jumps, and $\Delta e / dt$ is a huge spike, called **derivative kick**. Since $e = r - y$ and the target $r$ is usually constant between jumps, $\dot e = -\dot y$ almost everywhere. Using $-K_d\,\dot y$ instead gives the same damping without the kick. (The visuals here start with the error already at its first value, so they don't kick.)
+
+**Measure the speed directly.** Many robots have a velocity sensor: a wheel encoder, a gyro. Then the D term can use it instead of differencing positions, which is far less noisy. A drone's attitude controller uses the gyro rate this way.
+</DeepDive>
+
+---
+
+## PID *in code*
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+M = 2.0         # kg, the cart
+FRICTION = 6.0  # N per m/s
+SLOPE = 2.0     # N, how hard the ramp pulls the cart back
+LAG = 0.1       # s, how long the motor takes to respond
+LIMIT = 20.0    # N, the most the motor can push either way
+DT = 0.01       # s, the loop runs 100 times a second
+
+def cart_step(x, v, force, command):
+    """One time step of the cart on the ramp. Returns the new (x, v, force)."""
+    force = force + (command - force) * DT / LAG
+    a = (force - SLOPE - FRICTION * v) / M
+    v = v + a * DT
+    x = x + v * DT
+    return x, v, force
+```
+
+A PID controller has to remember two things between loops: the running total for the I term, and the last error for the D term. A small class holds them.
+
+```python exercise title="PID.update(error, dt)" hint="self.integral += error * dt. The derivative is 0 if self.prev_error is None, otherwise (error - self.prev_error) / dt. Set self.prev_error = error, then return the sum of the three terms."
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.integral = 0.0       # running total of error * dt
+        self.prev_error = None    # the last error, for the derivative
+
+    def update(self, error, dt):
+        # 1. add error * dt to the integral
+        # 2. derivative: (error - prev_error) / dt, or 0.0 on the first call
+        # 3. remember this error for next time
+        # 4. return kp * error + ki * integral + kd * derivative
+        ...
+```
+
+```python tests
+assert abs(PID(2).update(0.5, 0.1) - 1.0) < 1e-9, "P only: Kp = 2 times an error of 0.5 should give 1.0"
+_c = PID(0, ki=1)
+assert abs(_c.update(1.0, 0.1) - 0.1) < 1e-9, "I only: an error of 1 for 0.1 s should give an integral of 0.1"
+assert abs(_c.update(1.0, 0.1) - 0.2) < 1e-9, "the integral should keep adding up: 0.2 after two steps"
+assert abs(_c.integral - 0.2) < 1e-9, "store the running total in self.integral"
+_c = PID(0, kd=1)
+assert _c.update(1.0, 0.1) == 0, "on the first call there's no previous error, so the D term should be 0"
+assert abs(_c.update(0.8, 0.1) - (-2.0)) < 1e-9, "the error fell by 0.2 in 0.1 s, so the derivative is -2"
+_c = PID(1, 1, 1)
+_c.update(1.0, 0.5)
+assert abs(_c.update(0.5, 0.5) - 0.25) < 1e-9, "all three: 0.5 (P) + 0.75 (I) - 1.0 (D) = 0.25"
+```
+
+```python solution
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        if self.prev_error is None:
+            derivative = 0.0
+        else:
+            derivative = (error - self.prev_error) / dt
+        self.prev_error = error
+        return self.kp * error + self.ki * self.integral + self.kd * derivative
+```
+
+Now compare P, PI and PID on the ramp, with the same gains as the playground.
+
+```python run autorun title="P vs PI vs PID"
+def run(pid, seconds=8):
+    x, v, force = 0.0, 0.0, SLOPE
+    xs = []
+    for k in range(round(seconds / DT)):
+        u = pid.update(1.0 - x, DT)
+        u = max(-LIMIT, min(LIMIT, u))
+        x, v, force = cart_step(x, v, force, u)
+        xs.append(x)
+    return np.array(xs)
+
+t = np.arange(1, 801) * DT
+for name, pid in [("P   40", PID(40)), ("PI  40, 20", PID(40, 20)), ("PID 40, 20, 10", PID(40, 20, 10))]:
+    xs = run(pid)
+    print(f"{name:15s} peak {xs.max():.2f} m, after 8 s it's {abs(1 - xs[-1]) * 100:.1f} cm from the target")
+    plt.plot(t, xs, label=name)
+
+plt.axhline(1.0, linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.title("Adding I, then D")
+plt.legend()
+plt.show()
+```
+
+---
+
+## *Windup*
+
+Real motors have limits. This one tops out at 20 N. When the controller asks for more, the motor gives 20 N and that's that.
+
+The integral doesn't know. While the motor is maxed out, the error stays large, and the running total keeps growing. All that stored-up push has to be paid back later, as overshoot. This is **integral windup**.
+
+To see it clearly, jam the cart's wheel for the first couple of seconds, as if a stone were stuck under it, while the controller keeps running. Same gains as before: $K_p = 40$, $K_i = 20$, $K_d = 10$.
+
+<WindupDemo />
+
+Jammed for 2 s, the I term climbs to about 48 N, more than twice what the motor can deliver. When the wheel comes free, the cart shoots past the target by about a metre and takes seconds to come back.
+
+The simplest fix is to **clamp** the integral: never let the I term grow beyond a sensible push. Here ±3 N is plenty, since holding the cart on the ramp takes 2 N. Switch the clamp on and the overshoot drops to a couple of centimetres, however long the wheel was jammed. It even helps with no jam at all: the motor maxes out during an ordinary 1 m step too, and without the clamp the cart overshoots by 18 cm.
+
+<Quiz
+  question="A robot arm's PID controller holds a joint still. Someone grabs the arm and holds it for 10 seconds, then lets go. Without anti-windup, what happens?"
+  options={["It returns to its position smoothly", "It swings hard past its position, because the integral grew the whole time it was held", "Nothing: the integral resets when the arm is held"]}
+  answer={1}
+  feedback={["That's what a well-protected controller does. Without anti-windup, think about the I term during those 10 seconds.", null, "Nothing resets it unless you write code that does. The controller doesn't know the arm was held."]}
+  explain="For 10 seconds the error stayed, so the integral kept growing. When released, all that stored push drives the joint far past its target. That's why anti-windup is in every serious PID implementation, and why it matters for safety around people."
+/>
+
+<UnderTheHood title="Other ways to stop windup">
+- **Clamping** (used here): limit the integral itself, so $|K_i \cdot \text{integral}| \le$ some limit. Clamp the stored total, not just the term you output, or the total keeps winding up behind the scenes.
+- **Conditional integration**: stop adding to the integral while the motor is saturated and the error would push it further into saturation.
+- **Back-calculation**: when the command is clipped, feed the difference between what was asked and what was delivered back into the integrator, to unwind it at a chosen rate.
+- **Reset on events**: zero the integral when the robot is disabled, picked up or switches modes, so old history doesn't leak into new tasks.
+</UnderTheHood>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- The **I term** adds up the error over time. It removes the steady-state gap, but stored-up push causes overshoot.
+- The **D term** reacts to how fast the error changes. It brakes before the target and damps the swing.
+- **PID** = P (present) + I (past) + D (future).
+- D amplifies sensor noise: filter it, or differentiate the measurement instead of the error.
+- When the motor saturates, the integral **winds up**. Clamp it.
+
+</Recap>
+
+Next: three gains to choose. How do you pick them? You read the step response.

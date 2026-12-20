@@ -1,0 +1,285 @@
+## Don't wait for the *error*
+
+A PID controller only acts on errors. That makes it robust, since it needs no model of the robot, but it also means it's always a little late: something has to go wrong before it does anything.
+
+Often you know what's coming. The cart's planner says "move 1 m in the next 2 seconds, smoothly". From that plan you know how fast the cart should be going at every moment and how hard it should be accelerating. You also know the ramp pulls back with 2 N. So you can work out the push the cart will need, and send it before any error appears.
+
+That's **feedforward**: use what you know in advance to choose the command, and let feedback fix only what's left over. Chapter 1 mentioned the idea; here it is at work.
+
+<PlanFollow modes="ff" />
+
+With PID alone, the cart trails the plan by up to 15 cm, because the controller only pushes once it has fallen behind. Switch to **PID + feedforward**. The dashed grey line is the feedforward part of the command, and it does almost all the work. The worst error drops to about 2 cm.
+
+<UnderTheHood title="What the feedforward term is">
+Newton's law for the cart, with the plan's speed $v_{plan}$ and acceleration $a_{plan}$ filled in:
+
+$$
+u_{ff} = m\, a_{plan} + b\, v_{plan} + 2 \text{ N}
+$$
+
+mass times acceleration, plus the friction at that speed, plus the ramp. The full command is $u = u_{ff} + \text{PID}(\text{error})$.
+
+It isn't perfect, which is why the PID stays. The motor's 0.1 s lag means the force arrives slightly late, and on a real robot the mass, friction and slope are never known exactly. Feedforward gets you most of the way; feedback cleans up. As a bonus, the PID's integral no longer has to learn the ramp's 2 N, so it has much less to wind up.
+</UnderTheHood>
+
+---
+
+## Feedforward *in code*
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+M = 2.0         # kg, the cart
+FRICTION = 6.0  # N per m/s
+SLOPE = 2.0     # N, how hard the ramp pulls the cart back
+LAG = 0.1       # s, how long the motor takes to respond
+LIMIT = 20.0    # N, the most the motor can push either way
+DT = 0.01       # s, the loop runs 100 times a second
+
+def cart_step(x, v, force, command):
+    force = force + (command - force) * DT / LAG
+    a = (force - SLOPE - FRICTION * v) / M
+    v = v + a * DT
+    x = x + v * DT
+    return x, v, force
+
+def plan(t, start=0.5, duration=2.0, distance=1.0):
+    """A smooth move: position, speed and acceleration of the plan at time t."""
+    s = min(1.0, max(0.0, (t - start) / duration))
+    moving = start <= t <= start + duration
+    p = distance * (10 * s**3 - 15 * s**4 + 6 * s**5)
+    v = distance * (30 * s**2 - 60 * s**3 + 30 * s**4) / duration if moving else 0.0
+    a = distance * (60 * s - 180 * s**2 + 120 * s**3) / duration**2 if moving else 0.0
+    return p, v, a
+
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd, self.i_limit = kp, ki, kd, i_limit
+        self.integral, self.prev_error = 0.0, None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        if self.i_limit is not None and self.ki > 0:
+            cap = self.i_limit / self.ki
+            self.integral = max(-cap, min(cap, self.integral))
+        d = 0.0 if self.prev_error is None else (error - self.prev_error) / dt
+        self.prev_error = error
+        return self.kp * error + self.ki * self.integral + self.kd * d
+```
+
+Write the feedforward term: the push the plan needs, from the plan's acceleration and speed.
+
+```python exercise title="feedforward(a_plan, v_plan)" hint="Return M * a_plan + FRICTION * v_plan + SLOPE."
+def feedforward(a_plan, v_plan):
+    # the push in newtons the cart needs to follow the plan exactly
+    ...
+```
+
+```python tests
+assert abs(feedforward(0.0, 0.0) - 2.0) < 1e-9, "standing still on the ramp still needs 2 N"
+assert abs(feedforward(1.0, 0.0) - 4.0) < 1e-9, "accelerating at 1 m/s² needs M × 1 = 2 N on top of the ramp's 2 N"
+assert abs(feedforward(0.0, 0.5) - 5.0) < 1e-9, "at 0.5 m/s, friction takes 6 × 0.5 = 3 N, plus the ramp's 2 N"
+assert abs(feedforward(-2.0, 1.0) - 4.0) < 1e-9, "braking: -4 N for the deceleration, +6 N friction, +2 N ramp"
+```
+
+```python solution
+def feedforward(a_plan, v_plan):
+    return M * a_plan + FRICTION * v_plan + SLOPE
+```
+
+```python run autorun title="Following the plan, with and without feedforward"
+def follow(use_ff, seconds=4):
+    pid = PID(50, 20, 12, i_limit=3)
+    x, v, force = 0.0, 0.0, SLOPE
+    xs, refs = [], []
+    for k in range(round(seconds / DT)):
+        p, vp, ap = plan(k * DT)
+        xs.append(x)
+        refs.append(p)
+        u = pid.update(p - x, DT)
+        if use_ff:
+            u += feedforward(ap, vp)
+        u = max(-LIMIT, min(LIMIT, u))
+        x, v, force = cart_step(x, v, force, u)
+    return np.array(xs), np.array(refs)
+
+t = np.arange(400) * DT
+for use_ff in [False, True]:
+    xs, refs = follow(use_ff)
+    name = "PID + feedforward" if use_ff else "PID only"
+    print(f"{name:18s} worst error {np.abs(refs - xs).max() * 100:4.1f} cm")
+    plt.plot(t, xs, label=name)
+plt.plot(t, refs, "--", label="plan")
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.legend()
+plt.title("Feedforward does the work, feedback cleans up")
+plt.show()
+```
+
+---
+
+## Loops inside *loops*
+
+Many robots run several controllers stacked inside each other. An **inner loop** controls something fast, like a wheel's speed. An **outer loop** controls something slower, like position, and its output isn't a motor command: it's the *target* for the inner loop. This is **cascaded control**.
+
+<CascadeDiagram />
+
+Why bother, when one PID could go straight from position error to motor current?
+
+- **Fast fixes.** A bump or a sudden load slows the wheel. The inner loop sees the speed drop within a millisecond or two and corrects it before the position has changed much.
+- **Simpler outer loop.** To the outer loop, the inner loop looks like an obedient motor that sets whatever speed it's asked for. That's much easier to control than a raw motor with lag and friction.
+- **Natural limits.** Clamp the middle signal and you've capped the robot's speed, or a drone's tilt, without touching anything else.
+
+The rule that makes it work: the inner loop must be several times faster than the outer one, often 5 to 10 times. Otherwise the outer loop is giving orders faster than they can be carried out. Drones stack four loops: position sets velocity, velocity sets tilt, tilt sets spin rate, spin rate sets rotor speeds. Chapter 15 builds that stack for a quadrotor.
+
+<Quiz
+  question="You're setting up a cascaded position and speed controller on a new robot. Which loop do you tune first?"
+  options={["The outer position loop, since position is what you care about", "The inner speed loop, with the outer loop switched off", "Both at once, with the same gains"]}
+  answer={1}
+  feedback={["The outer loop's behaviour depends on how well the inner loop follows its orders. Tune it on top of a loop that isn't working yet and you'll have to start again.", null, "They control different things at different speeds. Their gains have different units and very different sizes."]}
+  explain="Tune from the inside out. Get the inner loop fast and well damped on its own, then treat it as part of the robot and tune the outer loop around it."
+/>
+
+---
+
+## State *feedback*
+
+PID looks at one number, the error, and works out its past and future from it. But a robot's state usually holds more: position, speed, motor force, angles. Why not use all of it?
+
+**State feedback** does exactly that. Measure (or estimate) the whole state, and make the command a weighted sum of all of it:
+
+$$
+u = -K\,x
+$$
+
+$K$ is a row of gains, one per state variable. A PD controller on the cart is already a special case: one gain on position error, one on speed.
+
+The hard part is choosing $K$. The best-known method is the **linear-quadratic regulator** (LQR). Instead of picking gains, you say what you care about: how much an error hurts, and how much effort costs. The maths then finds the gains that minimise the total. Ask for a small error and cheap effort, and you get an aggressive controller. Make effort expensive, and you get a gentle one.
+
+```python run title="LQR for the cart"
+# state: position error, speed, extra motor force (above the 2 N that holds it on the ramp)
+a = DT / LAG
+A = np.array([[1, DT * (1 - FRICTION * DT / M), DT * DT * (1 - a) / M],
+              [0, 1 - FRICTION * DT / M,         DT * (1 - a) / M],
+              [0, 0,                              1 - a]])
+B = np.array([[DT * DT * a / M], [DT * a / M], [a]])
+
+def lqr(Q, R, iterations=3000):
+    """Gains that minimise the sum of x'Qx + u'Ru, found by iterating the Riccati equation."""
+    P = Q.copy()
+    for _ in range(iterations):
+        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)
+        P = Q + A.T @ P @ (A - B @ K)
+    return K
+
+def step_with(K, seconds=8):
+    x, v, force = 0.0, 0.0, SLOPE
+    xs, us = [], []
+    for k in range(round(seconds / DT)):
+        state = np.array([x - 1.0, v, force - SLOPE])
+        u = SLOPE - (K @ state).item()          # the 2 N for the ramp is fed forward
+        u = max(-LIMIT, min(LIMIT, u))
+        x, v, force = cart_step(x, v, force, u)
+        xs.append(x)
+        us.append(u)
+    return np.array(xs), np.array(us)
+
+Q = np.diag([100.0, 0.0, 0.0])                  # only position error hurts
+for effort_cost in [1.0, 0.1]:
+    K = lqr(Q, np.array([[effort_cost]]))
+    xs, us = step_with(K)
+    print(f"effort cost {effort_cost}: K = {np.round(K, 2)}, "
+          f"overshoot {(xs.max() - 1) * 100:.1f} cm, hardest push {np.abs(us).max():.1f} N")
+```
+
+With effort expensive, LQR picks gentle gains and never pushes harder than about 12 N. Make effort ten times cheaper and it picks gains about three times bigger and uses the motor's full 20 N. The first two gains look like a PD controller's; LQR chose them for you.
+
+<DeepDive title="Where LQR's gains come from">
+For a linear system $x_{k+1} = A x_k + B u_k$, LQR minimises
+
+$$
+J = \sum_{k=0}^{\infty} \left( x_k^\top Q\, x_k + u_k^\top R\, u_k \right)
+$$
+
+The answer is a fixed linear feedback $u_k = -K x_k$, with $K = (R + B^\top P B)^{-1} B^\top P A$, where $P$ solves the **discrete algebraic Riccati equation**
+
+$$
+P = Q + A^\top P A - A^\top P B\,(R + B^\top P B)^{-1} B^\top P A
+$$
+
+The code above finds $P$ by iterating that equation until it stops changing. Libraries solve it directly (`scipy.linalg.solve_discrete_are`).
+
+LQR handles many inputs and states at once, where tuning PID loops one by one gets hopeless: a self-balancing robot (chapter 12) or a quadrotor's attitude are classic examples. In continuous time, with the full state measured, LQR also comes with guaranteed robustness: at least 60° of phase margin. The catch is that it needs the whole state. If you can only measure some of it, you estimate the rest with a Kalman filter (chapter 6), and the combination is called **LQG**. The guarantees don't survive that step, which surprised control theorists in the 1970s. LQR also knows nothing about limits: the clipping in the code above is added by hand.
+</DeepDive>
+
+---
+
+## Plan *ahead*
+
+LQR doesn't know the motor tops out at 20 N, and feedforward doesn't either. Ask the cart to move 1 m in 1 s, and the push it needs comes right up to the motor's limit, with nothing to spare for corrections.
+
+**Model predictive control** (MPC) handles limits head-on. Every time it runs, it:
+
+1. **predicts** where the cart will go over the next second, using a model of the cart,
+2. **chooses** the sequence of pushes that follows the plan best, staying within ±20 N,
+3. **applies** only the first push of that sequence,
+4. and **repeats** the whole thing a moment later, from the new measured state.
+
+Because it re-plans from fresh measurements each time, it's still feedback. Here it re-plans 20 times a second, choosing 20 pushes of 0.05 s each.
+
+<PlanFollow initialPlan="fast" initialMode="ff" />
+
+On the fast plan, PID alone falls up to 33 cm behind. Feedforward helps, to 10 cm, but early in the move the command hits the 20 N limit and gets clipped, and the cart can't catch up. Switch to **MPC**: it knows the limit, so it plans around it, and the worst error is under 2 cm. On the gentle plan, compare all three again: MPC is within a few millimetres.
+
+The price is computing. This MPC solves a small optimisation 20 times a second. MPC for a car, a walking robot or a drone may juggle dozens of states, many limits and a horizon of hundreds of steps, which takes real processing power. Modern solvers manage it: MIT's Mini Cheetah walking robot plans the forces its feet push with this way, in real time, and MPC is common in self-driving cars.
+
+<DeepDive title="MPC as an optimisation problem">
+With a linear model, the predicted positions are linear in the future commands $U = (u_0, \dots, u_{N-1})$: $\hat{x} = f + G U$, where $f$ is where the cart would go with no push and $G$ says how much each push moves each future position. MPC solves the **quadratic programme**
+
+$$
+\min_{U} \; \|f + G U - r\|^2 + \rho \sum_j (u_j - u_{j-1})^2 \quad \text{subject to} \quad -20 \le u_j \le 20
+$$
+
+where $r$ is the plan over the horizon, and $\rho$ penalises jerky changes in the push. The visual uses $N = 20$ blocks of 0.05 s and solves the problem by coordinate descent: improve one $u_j$ at a time, clip it to the limits, sweep 60 times, warm-started from the previous solution.
+
+Real MPC adds limits on the state (speed limits, keep-out zones), weights on several outputs, and often a nonlinear model (**NMPC**). Without the limits, unconstrained linear MPC with an infinite horizon is the same as LQR.
+</DeepDive>
+
+---
+
+## Which tool *when*
+
+| Tool | Needs | Best for |
+| --- | --- | --- |
+| PID | no model, a few gains | the default for one loop: a joint, a wheel speed, a temperature |
+| + feedforward | a plan, or a known force like gravity | following trajectories, holding up a load |
+| Cascade | sensors for the inner variable | anything with fast inner dynamics: motors, drones |
+| LQR | a linear model, the full state | many coupled states: balancing robots, attitude |
+| MPC | a model, a solver, computing time | hard limits, preview of the plan: cars, legged robots |
+
+These combine. A typical drone runs cascaded PID loops with feedforward from its trajectory planner; a legged robot might run MPC at 30 Hz to plan forces, with fast PD loops on each joint underneath.
+
+<Quiz
+  question="A self-driving car has to follow a planned path while never exceeding its steering and braking limits, and it can see the path several seconds ahead. Which approach fits best?"
+  options={["A single PID on the distance from the path", "MPC: predict ahead with a model and plan commands within the limits", "On-off steering with a dead band"]}
+  answer={1}
+  feedback={["PID would react to errors after they appear and knows nothing about the limits or the curve coming up.", null, "Passengers would not enjoy that."]}
+  explain="Hard limits plus a known plan ahead is exactly where MPC shines: it can start turning before the curve, and never asks for more than the car can do."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Feedforward** sends the command you know you'll need (gravity, the planned acceleration). Feedback only fixes the leftover.
+- **Cascaded control** puts a fast inner loop inside a slower outer one. Tune from the inside out.
+- **State feedback** ($u = -Kx$) uses the whole state. **LQR** picks $K$ by trading error against effort.
+- **MPC** predicts ahead with a model, picks the best commands within the limits, applies the first, and repeats.
+
+</Recap>
+
+Next: the project. Put PID to work holding a drone in the air against gravity.

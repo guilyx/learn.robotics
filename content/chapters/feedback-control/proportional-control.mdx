@@ -1,0 +1,204 @@
+## Push *in proportion*
+
+On-off control has two settings. A better controller should be able to ask for a little when the cart is nearly there and a lot when it's far away.
+
+You already wrote one. Chapter 1's parking robot drove at a speed of $k \times (\text{gap} - 0.5)$: fast when far from its spot, slow when close. Do the same with the cart's motor:
+
+$$
+\text{push} = K_p \times \text{error}
+$$
+
+This is a **proportional controller**, or **P controller**. The number $K_p$ is its **gain**: how many newtons of push for every metre of error. With $K_p = 10$ N/m, a cart 0.5 m short gets pushed with 5 N, and a cart 0.1 m short with 1 N. A cart that's gone too far gets pushed back, because the error is negative.
+
+Here the target jumps from 0 to 1 m and the cart has to follow. This is on flat ground first, with no ramp.
+
+<PStep initialGround="flat" showGround={false} />
+
+The cart arrives and stays. Drag Kp up: it gets there faster, but shoots past and swings back before it settles. Drag it down and the cart crawls.
+
+<Analogy title="A rubber band">
+Picture the cart tied to the target with a rubber band. Stretch it further and it pulls harder. That's exactly what a P controller does, and $K_p$ is how stiff the band is. A stiff band yanks the cart over quickly and makes it bounce; a slack one drags it there slowly.
+</Analogy>
+
+---
+
+## The gap that *stays*
+
+Now put the cart back on the ramp, which pulls it downhill with 2 N.
+
+<Predict
+  question="On the ramp, with Kp = 10 N/m, where does the cart end up? How far short of the 1 m target does it stop?"
+  min={0}
+  max={50}
+  step={1}
+  unit=" cm"
+  answer={20}
+  tolerance={3}
+  explain="20 cm short. To hold still on the ramp the motor must push with 2 N, and a P controller only pushes 2 N when the error is 2 ÷ 10 = 0.2 m."
+/>
+
+<PStep />
+
+The cart climbs, overshoots a little, and settles 20 cm short. It doesn't creep up the rest of the way, ever.
+
+This leftover error is called the **steady-state error**: the error that remains once everything has stopped changing.
+
+---
+
+## Why it *stops short*
+
+Think about the cart once it's sitting still. Nothing is moving, so the forces must balance: the motor pushes uphill with exactly the 2 N the ramp pulls down with.
+
+But a P controller only pushes when there's an error. To push 2 N with $K_p = 10$ N/m, it needs an error of 0.2 m. So that's where the cart sits: at the one spot where the error is just big enough to make the push that holds it there.
+
+$$
+\text{steady-state error} = \frac{\text{disturbance}}{K_p} = \frac{2 \text{ N}}{10 \text{ N/m}} = 0.2 \text{ m}
+$$
+
+A **disturbance** is any push from the world that the controller doesn't know about: a slope, gravity, friction, wind, a heavier load.
+
+<KeyIdea>
+A P controller needs an error to push. Against a steady disturbance it settles where the error is *just big enough*: disturbance ÷ Kp.
+</KeyIdea>
+
+<Quiz
+  question="With Kp = 2 N/m on the same ramp, what happens when the target jumps to 1 m?"
+  options={["It stops 1 m short: it doesn't move at all", "It stops 50 cm short", "It reaches the target, slowly"]}
+  answer={0}
+  feedback={[null, "Work out the push at the start: 2 N/m × 1 m of error.", "A P controller can't reach the target against the ramp at any gain. And here it can't even start."]}
+  explain="At the start the error is 1 m, so the push is 2 N, exactly what the ramp pulls with. The forces balance before the cart has moved at all. Try it: slide Kp down to 2."
+/>
+
+<UnderTheHood title="The same answer from the equations">
+Once the cart is still, $v = 0$ and $a = 0$, and the motor's force has caught up with the command, $F = u$. The cart's equation $m a = F - 2 - b v$ becomes $0 = u - 2$, so $u = 2$ N. The controller says $u = K_p e$, so $e = 2 / K_p$.
+
+Nothing about the cart's mass, friction or motor lag appears in the answer. They change how it gets there, not where it ends up. On flat ground the disturbance is 0, so the error is 0 too, which is why the flat-ground cart arrived.
+</UnderTheHood>
+
+---
+
+## Just turn it *up*?
+
+The gap is $2 / K_p$, so a bigger gain means a smaller gap. Why not use a huge one?
+
+<PStep initialKp={40} />
+
+Slide Kp up and watch the plot. At 20 N/m the gap halves to 10 cm, and the cart overshoots the place it ends up by about a third of the move. At 40 N/m the gap is 5 cm, but the cart swings for about 6 seconds. By 75 N/m it's still swinging after 30 seconds. Past about 87 N/m small swings grow instead of dying away, until the motor's 20 N limit caps them. A loop that does this is **unstable**.
+
+The culprit is the motor's lag again. A stiff controller reacts hard to the error it sees now, but its push arrives a little late, when the cart has already moved on. The bigger the push, the bigger the damage from being late.
+
+<Quiz
+  question="Why can't you remove the steady-state error by making Kp enormous?"
+  options={["The gap only shrinks to zero at an infinite gain, and long before that the loop starts to oscillate", "Big gains make the gap grow", "The motor can't measure big errors"]}
+  answer={0}
+  feedback={[null, "The gap is 2 ÷ Kp, which always shrinks as Kp grows. The problem is something else.", "The motor doesn't measure anything. The sensor does, and it measures fine."]}
+  explain="The gap shrinks like 2 ÷ Kp but never reaches zero, and with any lag in the loop, high gains cause ever bigger swings. You need a different tool for the gap, which is the next lesson."
+/>
+
+<DeepDive title="Where the stability limit comes from">
+Combine the cart, the motor lag and the controller (for small moves, where the motor isn't at its limit). The closed loop's **characteristic equation** is
+
+$$
+\tau m\, s^3 + (m + \tau b)\, s^2 + b\, s + K_p = 0
+$$
+
+The loop is stable when all roots have negative real parts. For a cubic $a_3 s^3 + a_2 s^2 + a_1 s + a_0$ with positive coefficients, the **Routh–Hurwitz** test says that happens exactly when $a_2 a_1 > a_3 a_0$:
+
+$$
+K_p < \frac{b\,(m + \tau b)}{\tau m} = \frac{6 \times 2.6}{0.2} = 78 \text{ N/m}
+$$
+
+At that gain the cart oscillates for ever at $\omega = \sqrt{b / (\tau m)} \approx 5.5$ rad/s, a period of about 1.15 s. The simulation steps every 0.01 s, which shifts its limit a little, to about 87 N/m.
+
+Set $\tau = 0$ and the limit goes to infinity: a pure mass with friction is stable at any gain, just less and less damped (damping ratio $\zeta = b / 2\sqrt{m K_p}$). Lag, delay and slow sampling are what turn high gain into instability. This is the start of classical control theory: root locus, Bode plots and gain margins all answer "how much gain before it rings?"
+</DeepDive>
+
+---
+
+## P *in code*
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+M = 2.0         # kg, the cart
+FRICTION = 6.0  # N per m/s
+SLOPE = 2.0     # N, how hard the ramp pulls the cart back
+LAG = 0.1       # s, how long the motor takes to respond
+LIMIT = 20.0    # N, the most the motor can push either way
+DT = 0.01       # s, the loop runs 100 times a second
+
+def cart_step(x, v, force, command, slope=SLOPE):
+    """One time step of the cart on the ramp. Returns the new (x, v, force)."""
+    force = force + (command - force) * DT / LAG
+    a = (force - slope - FRICTION * v) / M
+    v = v + a * DT
+    x = x + v * DT
+    return x, v, force
+```
+
+Write the P controller. Real motors have limits, so clamp the push to ±`limit`.
+
+```python exercise title="p_command(target, measured, kp, limit=20.0)" hint="error = target - measured. Then return max(-limit, min(limit, kp * error))."
+def p_command(target, measured, kp, limit=20.0):
+    # push in newtons: kp times the error, but never more than limit either way
+    ...
+```
+
+```python tests
+assert abs(p_command(1.0, 0.5, 10) - 5.0) < 1e-9, "0.5 m short with Kp = 10 should push 5 N"
+assert abs(p_command(1.0, 1.2, 10) - (-2.0)) < 1e-9, "20 cm too far should push back with -2 N"
+assert p_command(1.0, 1.0, 10) == 0, "no error, no push"
+assert p_command(1.0, 0.0, 50) == 20.0, "50 N/m × 1 m is 50 N, but the motor tops out at 20 N"
+assert p_command(0.0, 1.0, 50) == -20.0, "the limit applies in both directions"
+assert p_command(1.0, 0.0, 50, limit=30.0) == 30.0, "use the limit argument"
+```
+
+```python solution
+def p_command(target, measured, kp, limit=20.0):
+    error = target - measured
+    return max(-limit, min(limit, kp * error))
+```
+
+Now run it on the ramp for a few gains and compare the gap with the formula.
+
+```python run autorun title="P control on the ramp"
+def run(kp, seconds=20):
+    x, v, force = 0.0, 0.0, SLOPE        # at rest, held by the motor
+    xs = []
+    for k in range(round(seconds / DT)):
+        u = p_command(1.0, x, kp, LIMIT)
+        x, v, force = cart_step(x, v, force, u)
+        xs.append(x)
+    return np.array(xs)
+
+t = np.arange(1, 801) * DT
+for kp in [5, 10, 20, 40]:
+    xs = run(kp)
+    print(f"Kp = {kp:2d}: stops {(1 - xs[-1]) * 100:5.1f} cm short   (2 / Kp = {200 / kp:5.1f} cm)")
+    plt.plot(t, xs[:800], label=f"Kp = {kp}")
+
+plt.axhline(1.0, linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.title("P control on the ramp")
+plt.legend()
+plt.show()
+```
+
+Every gain stops short by exactly 2 / Kp. The higher gains get closer but ring on the way.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **P controller** pushes in proportion to the error: push = $K_p$ × error. $K_p$ is the **gain**.
+- Against a steady **disturbance** it leaves a **steady-state error** of disturbance ÷ $K_p$.
+- Higher gain: faster and a smaller gap, but more overshoot.
+- With lag in the loop, too much gain makes it oscillate, and eventually the loop becomes **unstable**.
+
+</Recap>
+
+Next: give the controller a memory, so it can see that the gap isn't closing, and a sense of how fast the error is changing.

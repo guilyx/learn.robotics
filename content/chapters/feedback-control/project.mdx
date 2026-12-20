@@ -1,0 +1,466 @@
+## Project: Hover a *drone*
+
+<Brief
+  goal="Simulate a drone that can only move up and down, then write a PID controller, one term at a time, that holds it at any height you ask for."
+  time="25 min"
+  skills={["Time steps", "Proportional control", "Integral and derivative", "Anti-windup", "Tuning to a spec"]}
+>
+
+A 1 kg drone sits on the ground. Its rotors can push up with anything from 0 to 20 N, and gravity pulls it down with 9.81 N. Your controller reads its height 100 times a second and sets the thrust. You'll build the physics, then the controller term by term, and finish by flying a short mission to a set of specs.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+M = 1.0       # kg, the drone
+G = 9.81      # m/s², gravity
+T_MAX = 20.0  # N, the most thrust the rotors can make (they can't push down)
+DRAG = 0.5    # N per m/s of air drag
+DT = 0.01     # s, the loop runs 100 times a second
+
+def fly(pid, target, seconds=20.0):
+    """Fly from the ground with `pid` steering the thrust. `target` is a height in metres,
+    or a function of time. Returns arrays of times and heights."""
+    goal = target if callable(target) else (lambda t: target)
+    z, vz = 0.0, 0.0
+    zs = []
+    for k in range(round(seconds / DT)):
+        error = goal(k * DT) - z            # sense and compare
+        thrust = pid.update(error, DT)      # think
+        z, vz = step(z, vz, thrust, DT)     # act: one time step of physics
+        zs.append(z)
+    return np.arange(1, len(zs) + 1) * DT, np.array(zs)
+
+MISSION = [(0.0, 2.0), (8.0, 5.0), (16.0, 4.0), (24.0, 4.5)]   # (time, target height)
+MISSION_END = 32.0
+
+def mission_target(t):
+    target = MISSION[0][1]
+    for start, height in MISSION:
+        if t >= start:
+            target = height
+    return target
+
+def mission_report(pid, show=True):
+    """Fly the mission. For each target change, measure the overshoot and the time to
+    get within 5 cm of the new target and stay there."""
+    t, z = fly(pid, mission_target, MISSION_END)
+    results = []
+    before = 0.0
+    for i, (start, height) in enumerate(MISSION):
+        end = MISSION[i + 1][0] if i + 1 < len(MISSION) else MISSION_END
+        seg = (t > start) & (t <= end)
+        ts, zs = t[seg] - start, z[seg]
+        if height > before:
+            over = max(0.0, zs.max() - height)
+        else:
+            over = max(0.0, height - zs.min())
+        outside = np.abs(zs - height) > 0.05
+        settle = ts[np.where(outside)[0][-1]] if outside.any() else 0.0
+        results.append((before, height, over, settle))
+        before = height
+    if show:
+        for before, height, over, settle in results:
+            ok = over <= 0.15 and settle <= 4.0
+            print(f"{before:.1f} m -> {height:.1f} m: overshoot {over * 100:5.1f} cm, "
+                  f"within 5 cm after {settle:4.2f} s  {'✓' if ok else '✗'}")
+    return t, z, results
+```
+
+---
+
+<Milestone n={1} title="Gravity and thrust" />
+
+Start with the physics: one time step of a drone that can only go up and down. The rotors push up with the thrust, gravity pulls down with $M \times G$, and air drag resists the motion. The rotors can't push down and can't push harder than `T_MAX`, and the drone can't sink into the ground.
+
+```python exercise title="step(z, vz, thrust, dt)" hint="Clamp: thrust = max(0.0, min(T_MAX, thrust)). Then a = (thrust - M * G - DRAG * vz) / M; vz = vz + a * dt; z = z + vz * dt. Finally, if z < 0: set z = 0.0 and vz = max(vz, 0.0)."
+def step(z, vz, thrust, dt):
+    # 1. clamp the thrust between 0 and T_MAX
+    # 2. acceleration from thrust, gravity and drag
+    # 3. update the speed first, then the height with the new speed
+    # 4. the ground stops the drone at z = 0
+    ...
+    return z, vz
+```
+
+```python tests
+_z, _v = step(1.0, 0.0, M * G, DT)
+assert abs(_z - 1.0) < 1e-12 and abs(_v) < 1e-12, "with exactly M * G of thrust, a still drone should stay still"
+_z, _v = step(0.0, 0.0, 20.0, 0.01)
+assert abs(_v - 0.1019) < 1e-9, f"full thrust from rest: speed after one step should be (20 - 9.81) * 0.01 = 0.1019 m/s, got {_v}"
+assert abs(_z - 0.001019) < 1e-9, "update the speed first, then move the height with the new speed"
+_z, _v = step(2.0, 0.0, 100.0, 0.01)
+assert abs(_v - 0.1019) < 1e-9, "thrust above T_MAX should be clamped to T_MAX"
+_z, _v = step(2.0, 0.0, -50.0, 0.01)
+assert abs(_v - (-0.0981)) < 1e-9, "negative thrust should be clamped to 0: rotors can't push down"
+_z, _v = step(0.0, 0.0, 0.0, 0.01)
+assert _z == 0.0 and _v == 0.0, "on the ground with no thrust, the drone should stay on the ground"
+_z, _v = step(1.0, 2.0, M * G, 0.01)
+assert _v < 2.0, "air drag should slow a rising drone"
+```
+
+```python solution
+def step(z, vz, thrust, dt):
+    thrust = max(0.0, min(T_MAX, thrust))
+    a = (thrust - M * G - DRAG * vz) / M
+    vz = vz + a * dt
+    z = z + vz * dt
+    if z < 0:
+        z = 0.0
+        vz = max(vz, 0.0)
+    return z, vz
+```
+
+```python run title="Full power, then hover"
+z, vz = 0.0, 0.0
+for k in range(100):                 # 1 s at full thrust
+    z, vz = step(z, vz, T_MAX, DT)
+print(f"after 1 s at full thrust:  {z:.2f} m, rising at {vz:.2f} m/s")
+for k in range(200):                 # 2 s at exactly hover thrust
+    z, vz = step(z, vz, M * G, DT)
+print(f"then 2 s at hover thrust:  {z:.2f} m, rising at {vz:.2f} m/s")
+```
+
+Hover thrust doesn't stop the drone. It only cancels gravity, so the drone keeps rising at whatever speed it had, slowed only by drag. Holding a height needs feedback.
+
+---
+
+<Milestone n={2} title="Proportional only" />
+
+Here is the loop `fly` runs (it's already loaded):
+
+```python
+for k in range(round(seconds / DT)):
+    error = goal(k * DT) - z            # sense and compare
+    thrust = pid.update(error, DT)      # think
+    z, vz = step(z, vz, thrust, DT)     # act: one time step of physics
+```
+
+Write the controller as a class, so it can remember things between loops later. For now, only the P term.
+
+```python exercise title="PID.update (P only)" hint="Return self.kp * error."
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        # the P term: thrust proportional to the error
+        ...
+```
+
+```python tests
+assert abs(PID(10).update(0.5, DT) - 5.0) < 1e-9, "Kp = 10 and an error of 0.5 m should ask for 5 N"
+assert abs(PID(10).update(-0.2, DT) - (-2.0)) < 1e-9, "a negative error should ask for negative thrust (the drone clamps it to 0)"
+_t, _z = fly(PID(10), 2.0, 30)
+assert abs(_z[-1] - (2.0 - M * G / 10)) < 0.01, f"with Kp = 10 the drone should end up hovering near 1.02 m, got {_z[-1]:.3f} m"
+```
+
+```python solution
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        return self.kp * error
+```
+
+```python run autorun title="P control: hovering below the target"
+for kp in [10, 20]:
+    t, z = fly(PID(kp), 2.0, 30)
+    print(f"Kp = {kp}: hovers at {z[-1]:.2f} m, {2 - z[-1]:.2f} m short.  M * G / Kp = {M * G / kp:.2f} m")
+    plt.plot(t, z, label=f"Kp = {kp}")
+plt.axhline(2.0, linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.title("P only: gravity leaves a gap")
+plt.legend()
+plt.show()
+```
+
+The drone hovers short of 2 m by exactly $M G / K_p$: gravity is a steady disturbance of 9.81 N, and a P controller only pushes that hard when the error is big enough. It also bobs for a long time first, because only air drag damps it.
+
+---
+
+<Milestone n={3} title="Add the I term" />
+
+Add the integral: keep a running total of `error * dt` in `self.integral`, and add `ki` times it to the thrust. It will learn the 9.81 N that gravity takes.
+
+```python exercise title="PID.update (P and I)" hint="self.integral += error * dt, then return self.kp * error + self.ki * self.integral."
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        # add error * dt to the running total, then use it
+        ...
+```
+
+```python tests
+_c = PID(0, ki=2)
+_c.update(1.0, 0.1)
+assert abs(_c.integral - 0.1) < 1e-9, "after an error of 1 for 0.1 s, self.integral should be 0.1"
+assert abs(_c.update(1.0, 0.1) - 0.4) < 1e-9, "Ki = 2 times an integral of 0.2 should give 0.4"
+assert abs(PID(3).update(0.5, DT) - 1.5) < 1e-9, "keep the P term: Kp = 3, error 0.5 gives 1.5"
+_t, _z = fly(PID(10, 3), 2.0, 60)
+assert abs(_z[-500:].mean() - 2.0) < 0.01, f"with Kp = 10, Ki = 3 the drone should end up at 2 m, got {_z[-500:].mean():.3f} m"
+```
+
+```python solution
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        return self.kp * error + self.ki * self.integral
+```
+
+```python run autorun title="P vs PI"
+for name, pid in [("P,  Kp = 10", PID(10)), ("PI, Kp = 10, Ki = 3", PID(10, 3))]:
+    t, z = fly(pid, 2.0, 30)
+    print(f"{name:20s} highest {z.max():.2f} m, after 30 s at {z[-1]:.2f} m")
+    plt.plot(t, z, label=name)
+plt.axhline(2.0, linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.title("The I term closes the gap, slowly and with swings")
+plt.legend()
+plt.show()
+```
+
+The gap closes, but look at the path: the drone climbs past 2.4 m and is still swinging after 30 s. The integral fixed the gap and brought overshoot with it.
+
+---
+
+<Milestone n={4} title="Add the D term" />
+
+Now the damper. The derivative is how fast the error is changing: `(error - self.prev_error) / dt`, or 0 on the very first call when there's no previous error. Remember the error for next time.
+
+```python exercise title="PID.update (P, I and D)" hint="derivative = 0.0 if self.prev_error is None else (error - self.prev_error) / dt. Then self.prev_error = error. Return the sum of all three terms."
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        # TODO: the derivative, then remember this error
+        return self.kp * error + self.ki * self.integral
+```
+
+```python tests
+_c = PID(0, kd=1)
+assert _c.update(1.0, 0.1) == 0, "the first call has no previous error, so the D term should be 0"
+assert abs(_c.update(0.7, 0.1) - (-3.0)) < 1e-9, "the error fell by 0.3 in 0.1 s: the D term should be -3"
+_t, _z = fly(PID(20, 10, 8), 2.0, 20)
+assert _z.max() < 2.1, f"with Kd = 8 the drone should overshoot 2 m by less than 10 cm, peaked at {_z.max():.2f} m"
+assert np.all(np.abs(_z[_t > 3] - 2.0) < 0.05), "with Kp = 20, Ki = 10, Kd = 8 it should stay within 5 cm of 2 m after 3 s"
+```
+
+```python solution
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        derivative = 0.0 if self.prev_error is None else (error - self.prev_error) / dt
+        self.prev_error = error
+        return self.kp * error + self.ki * self.integral + self.kd * derivative
+```
+
+```python run autorun title="Same Kp and Ki, with and without D"
+for name, pid in [("PI,  20, 10", PID(20, 10)), ("PID, 20, 10, 8", PID(20, 10, 8))]:
+    t, z = fly(pid, 2.0, 20)
+    late = z[t > 15]
+    print(f"{name:15s} highest {z.max():.2f} m, between 15 and 20 s: {late.min():.2f} to {late.max():.2f} m")
+    plt.plot(t, z, label=name)
+plt.axhline(2.0, linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.title("D damps the swing")
+plt.legend()
+plt.show()
+```
+
+Without D, these gains swing past 3 m and never calm down. With D, the drone barely overshoots and settles in about two and a half seconds.
+
+---
+
+<Milestone n={5} title="Stop the windup" />
+
+Ask for a big climb, from the ground to 10 m. The controller wants far more than 20 N, so the rotors run flat out for a while, and the integral keeps growing the whole time.
+
+Add anti-windup: `i_limit` is the most the I term may push, in newtons. After adding to the integral, clamp it so that `ki * integral` stays between `-i_limit` and `+i_limit`. Skip the clamp when `i_limit` is `None` or `ki` is 0.
+
+```python exercise title="PID.update with anti-windup" hint="After self.integral += error * dt: if self.i_limit is not None and self.ki > 0, set cap = self.i_limit / self.ki and self.integral = max(-cap, min(cap, self.integral))."
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        # TODO: clamp the integral so that |ki * integral| <= i_limit
+        derivative = 0.0 if self.prev_error is None else (error - self.prev_error) / dt
+        self.prev_error = error
+        return self.kp * error + self.ki * self.integral + self.kd * derivative
+```
+
+```python tests
+_c = PID(0, ki=10, i_limit=12)
+for _ in range(100):
+    _c.update(5.0, 0.1)
+assert abs(_c.ki * _c.integral - 12) < 1e-9, f"the I term should be capped at 12 N, got {_c.ki * _c.integral:.2f} N"
+for _ in range(100):
+    _c.update(-5.0, 0.1)
+assert abs(_c.ki * _c.integral + 12) < 1e-9, "the cap works in both directions: -12 N"
+_c = PID(0, ki=10)
+for _ in range(100):
+    _c.update(5.0, 0.1)
+assert abs(_c.integral - 50) < 1e-9, "with no i_limit the integral should not be clamped"
+assert PID(5, ki=0, i_limit=3).update(1.0, 0.1) == 5.0, "with ki = 0 there's nothing to clamp (and don't divide by zero)"
+_t, _z = fly(PID(20, 10, 8, i_limit=12), 10.0, 20)
+assert _z.max() < 10.5, f"with the clamp, the climb to 10 m should overshoot by less than 50 cm, peaked at {_z.max():.2f} m"
+```
+
+```python solution
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        if self.i_limit is not None and self.ki > 0:
+            cap = self.i_limit / self.ki
+            self.integral = max(-cap, min(cap, self.integral))
+        derivative = 0.0 if self.prev_error is None else (error - self.prev_error) / dt
+        self.prev_error = error
+        return self.kp * error + self.ki * self.integral + self.kd * derivative
+```
+
+```python run autorun title="Climbing to 10 m"
+for name, pid in [("no clamp", PID(20, 10, 8)), ("I term clamped at 12 N", PID(20, 10, 8, i_limit=12))]:
+    t, z = fly(pid, 10.0, 20)
+    print(f"{name:24s} peaks at {z.max():5.2f} m")
+    plt.plot(t, z, label=name)
+plt.axhline(10.0, linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.title("Integral windup on a big climb")
+plt.legend()
+plt.show()
+```
+
+Without the clamp the drone shoots about 5 m past its target. With it, about 10 cm. The limit of 12 N is a little more than the 9.81 N it takes to hover, which is all the integral ever needs to hold.
+
+---
+
+<Milestone n={6} title="Fly the mission" />
+
+Time to fly a mission: take off to 2 m, climb to 5 m, drop to 4 m, then settle at 4.5 m, a new target every 8 seconds. The spec for **every** change of target:
+
+- overshoot no more than **15 cm**,
+- within **5 cm** of the new target after no more than **4 s**, and staying there.
+
+Here are the gains from the last milestone.
+
+```python run title="The mission, with the gains so far"
+t, z, _ = mission_report(PID(20, 10, 8, i_limit=12))
+plt.plot(t, z, label="drone")
+plt.plot(t, [mission_target(x) for x in t], "--", label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.legend()
+plt.title("The mission")
+plt.show()
+```
+
+Close, but the drop from 5 m to 4 m overshoots. Going down is harder than going up: the rotors can't push down, only ease off, so the drone falls, and on the way the integral forgets some of the hover thrust it had learned.
+
+Tune the gains until every step passes. Use the recipe from the tuning lesson, and change one gain at a time.
+
+```python exercise title="Tune the mission gains" hint="Stiffer and better damped helps on the drop: try raising Kp to 30 or 40 and Kd to 10 or 12, keep Ki = 10 and i_limit = 12. Run mission_report(PID(**GAINS)) to see each step."
+GAINS = dict(kp=20, ki=10, kd=8, i_limit=12)
+
+mission_report(PID(**GAINS));
+```
+
+```python tests
+_t, _z, _res = mission_report(PID(**GAINS), show=False)
+for _before, _height, _over, _settle in _res:
+    assert _over <= 0.15, f"{_before:.1f} m -> {_height:.1f} m overshoots by {_over * 100:.1f} cm; the spec is at most 15 cm"
+    assert _settle <= 4.0, f"{_before:.1f} m -> {_height:.1f} m takes {_settle:.2f} s to stay within 5 cm; the spec is at most 4 s"
+```
+
+```python solution
+GAINS = dict(kp=40, ki=10, kd=12, i_limit=12)
+
+mission_report(PID(**GAINS));
+```
+
+```python run autorun title="Your mission"
+t, z, _ = mission_report(PID(**GAINS))
+plt.plot(t, z, label="drone")
+plt.plot(t, [mission_target(x) for x in t], "--", label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.legend()
+plt.title("Mission flown")
+plt.show()
+```
+
+---
+
+## You built a *hover controller*
+
+You simulated a drone from scratch and built the controller that holds it in the air one term at a time, then tuned it to fly a mission to a spec. That's the controller in nearly every drone's altitude hold.
+
+<Recap>
+
+- `step` is the physics: thrust against gravity and drag, with real limits on the rotors.
+- **P** alone hovers short by $M G / K_p$: gravity is a steady disturbance.
+- **I** learns the hover thrust and closes the gap, at the cost of overshoot.
+- **D** damps the swing, so the gains can be stiffer.
+- **Anti-windup** keeps a long climb at full power from turning into a huge overshoot.
+- Going down is harder than going up when your actuator can only push one way.
+
+</Recap>
+
+<Stretch>
+
+- Add hover feedforward: `thrust = M * G + pid.update(error, DT)` inside a copy of `fly`. How much smaller can Ki be now? (Chapter 1 and the Beyond PID lesson both pointed at this.)
+- The D term kicks every time the target jumps. Change it to use the measured height instead of the error (`-(z - prev_z) / dt`) and compare the thrust traces.
+- Add a gust: from 20 s to 22 s, push the drone down with an extra 3 N. Which gains recover fastest?
+- Add 1 cm of noise to the height the controller sees. What happens to the thrust with Kd = 12? Filter the D term.
+- Chapter 15 builds a full quadrotor, where this altitude loop is just one of a stack of cascaded controllers.
+
+</Stretch>
+
+Next chapter: every sensor lies a little. Noise, filters, and the Kalman filter.

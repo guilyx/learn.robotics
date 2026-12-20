@@ -1,0 +1,242 @@
+## Stopping isn't *staying*
+
+In chapter 1 a robot drove to a wall and stopped. Once it stopped, it stayed. Now picture a small cart parked on a gentle ramp. If the motor lets go, the cart rolls back down. To stay put, it has to keep working.
+
+That's the job of most controllers in robotics: not to get somewhere once, but to **hold** something, a position, a speed or a heading, while the world pushes back.
+
+The place you want to hold is the **setpoint**. Here it's 1 m up the ramp. As in chapter 1, the controller measures where the cart is and works out the error, setpoint minus measurement.
+
+Start with the simplest rule there is, the **on-off** controller from chapter 1:
+
+- below the setpoint, motor **on**: push uphill with 4 N (twice what the ramp pulls with),
+- above it, motor **off**: the ramp pulls the cart back.
+
+<OnOffRamp showLag={false} />
+
+It never settles. It climbs past the line, rolls back below it, climbs past again, about 3 cm either side, for as long as you let it run.
+
+---
+
+## Why it *swings*
+
+Two things keep it swinging.
+
+1. **Momentum.** When the cart crosses the line it's still moving, so it carries on past. You met this in chapter 1: an on-off robot overshoots by its braking distance.
+2. **Lag.** The motor doesn't switch force instantly. Here it takes about 0.1 s to build up or die down, so the cart gets pushed a little after the controller said stop, and pushed too little after it said go.
+
+Neither problem is the controller's fault, but it doesn't help either: it only ever asks for all or nothing.
+
+<Quiz
+  question="Swap in a slower motor that takes 0.3 s to respond instead of 0.1 s. What happens to the swing?"
+  options={["It gets smaller: a slow motor is gentler", "It gets bigger: the motor keeps pushing for longer after each crossing", "It stays the same: the controller hasn't changed"]}
+  answer={1}
+  feedback={["A slow motor is gentle on the way up, but it's also slow to stop pushing. That's the part that matters at the line.", null, "The rule is the same, but the cart only finds out about its mistake later, and keeps going in the meantime."]}
+  explain="The later the push stops, the further past the line the cart gets. Lag makes every overshoot bigger."
+/>
+
+<OnOffRamp />
+
+Try 0.3 s: the swing roughly doubles, to about 7 cm either side. Now try **Instant**. The swing all but disappears. But watch the switch counter.
+
+<UnderTheHood title="The cart, in equations">
+Each time step of $dt = 0.01$ s, the simulation does this:
+
+$$
+\begin{aligned}
+F &\leftarrow F + (u - F)\,\frac{dt}{\tau} && \text{the motor's force } F \text{ creeps towards the command } u \\
+a &= \frac{F - 2 - 6\,v}{2} && \text{ramp pulls back 2 N, friction is 6 N per m/s, mass 2 kg} \\
+v &\leftarrow v + a\,dt, \quad x \leftarrow x + v\,dt
+\end{aligned}
+$$
+
+$\tau$ is the motor's lag, its **time constant**: after $\tau$ seconds the force has covered about 63% of the way to the new command. The 2 N is the ramp: $m g \sin\alpha$ for a 2 kg cart on a slope of about 6°. You'll use this same cart for the whole chapter.
+</UnderTheHood>
+
+---
+
+## Too many *clicks*
+
+With an instant motor the cart sits on the line, but the motor switches about 12 times a second, around 100 times in ten seconds. It doesn't swing; it buzzes. Rapid switching back and forth around the setpoint is called **chattering**.
+
+Real sensors make it worse. A reading that wobbles by a centimetre flips above and below the line many times as the cart passes through, and every flip switches the motor.
+
+<OnOffRamp showNoise initialNoise={0.01} />
+
+With about 1 cm of sensor noise and the 0.1 s motor, the count jumps from 16 to over 100. The cart moves no better for all that effort.
+
+Chattering costs real things:
+
+- **Wear.** A mechanical relay is typically rated for around 100,000 switches at full load. At 10 switches a second, that's under three hours of use.
+- **Heat and noise.** Motors and their drivers waste energy every time they switch hard, and you can hear the buzz.
+- **Gears.** Slamming the drive back and forth knocks gear teeth against each other.
+
+---
+
+## A *dead band*
+
+The fix is to stop reacting to tiny errors. Use two thresholds instead of one: switch **on** when the cart is more than a few centimetres below the setpoint, and **off** only when it's more than a few centimetres above. In between, keep doing whatever you were doing.
+
+That gap is a **dead band**, and a switch that behaves this way has **hysteresis**: what it does depends on what it was doing before.
+
+<Analogy title="The thermostat on your wall">
+A home thermostat set to 20 °C doesn't flick the heating on at 19.99 °C and off at 20.01 °C. It might turn on at 19.5 °C and off at 20.5 °C. The room drifts gently up and down by a degree, and the boiler starts a few times an hour instead of every few seconds. Many thermostats let you set that gap; it's often called the swing or the differential.
+</Analogy>
+
+<Quiz
+  question="You widen the dead band from 0 to ±2 cm. What do you expect?"
+  options={["Fewer switches and a smaller swing", "Fewer switches and a bigger swing", "More switches and a smaller swing"]}
+  answer={1}
+  feedback={["You can't have both. The cart now has to get further from the line before anything happens.", null, "Inside the band the motor never switches, so the count can only go down."]}
+  explain="The motor now waits until the cart is 2 cm past the line, so each swing is bigger, but noise that wobbles by less than 2 cm can no longer flip it."
+/>
+
+<OnOffRamp showNoise showBand initialNoise={0.01} />
+
+A ±2 cm band cuts the switches from 116 to 12, and the swing grows from about ±3 cm to ±5.5 cm. Every dead band makes that trade.
+
+<KeyIdea>
+Hysteresis trades *accuracy* for calm: a wider band means fewer switches and a bigger wobble.
+</KeyIdea>
+
+---
+
+## On-off *in code*
+
+Here is the cart from the visual, with the plain on-off rule and the 0.1 s motor.
+
+```python setup
+import numpy as np
+
+M = 2.0         # kg, the cart
+FRICTION = 6.0  # N per m/s
+SLOPE = 2.0     # N, how hard the ramp pulls the cart back
+LAG = 0.1       # s, how long the motor takes to respond
+DT = 0.01       # s, the loop runs 100 times a second
+
+def cart_step(x, v, force, command, lag=LAG):
+    """One time step of the cart on the ramp. Returns the new (x, v, force)."""
+    if lag > 0:
+        force = force + (command - force) * DT / lag
+    else:
+        force = command
+    a = (force - SLOPE - FRICTION * v) / M
+    v = v + a * DT
+    x = x + v * DT
+    return x, v, force
+```
+
+```python run title="On-off control on the ramp"
+target = 1.0
+x, v, force = 0.8, 0.0, SLOPE    # start 20 cm short, held still
+on = False
+switches = 0
+xs = []
+
+for k in range(1000):            # 10 seconds
+    error = target - x
+    new_on = error > 0           # on below the line, off above it
+    if new_on != on and k > 0:
+        switches += 1
+    on = new_on
+    x, v, force = cart_step(x, v, force, 4.0 if on else 0.0)
+    xs.append(x)
+
+late = xs[500:]                  # the last 5 seconds
+print(f"switched {switches} times in 10 s")
+print(f"swings between {min(late):.3f} m and {max(late):.3f} m")
+```
+
+Now write the switch with hysteresis. It gets the error, whether the motor was on, and the half-width of the dead band.
+
+```python exercise title="relay(error, was_on, band)" hint="If error > band, return True. If error < -band, return False. Otherwise return was_on."
+def relay(error, was_on, band):
+    # error = target - measurement, in metres
+    # return True to switch the motor on, False for off
+    ...
+```
+
+```python tests
+assert relay(0.5, False, 0.02) is True, "far below the target: the motor should be on"
+assert relay(-0.5, True, 0.02) is False, "far above the target: the motor should be off"
+assert relay(0.01, False, 0.02) is False, "1 cm below, inside a 2 cm band, an off motor should stay off"
+assert relay(0.01, True, 0.02) is True, "inside the band, an on motor should stay on"
+assert relay(-0.01, True, 0.02) is True, "1 cm above but inside the band: still keep what you had"
+assert relay(0.001, False, 0.0) is True, "with no band, any error below the target switches it on"
+assert relay(-0.001, True, 0.0) is False, "with no band, any error above the target switches it off"
+```
+
+```python solution
+def relay(error, was_on, band):
+    if error > band:
+        return True
+    if error < -band:
+        return False
+    return was_on
+```
+
+Run your relay against a sensor with 1 cm of noise and a few dead bands.
+
+```python run title="Dead band vs. switches"
+rng = np.random.default_rng(1)
+
+def run(band, noise=0.01):
+    x, v, force, on = 0.8, 0.0, SLOPE, False
+    switches, xs = 0, []
+    for k in range(1000):
+        measured = x + rng.normal(0, noise)
+        new_on = relay(1.0 - measured, on, band)
+        if new_on != on and k > 0:
+            switches += 1
+        on = new_on
+        x, v, force = cart_step(x, v, force, 4.0 if on else 0.0)
+        xs.append(x)
+    late = xs[500:]
+    return switches, (max(late) - min(late)) / 2
+
+for band in [0.0, 0.01, 0.02, 0.05]:
+    s, swing = run(band)
+    print(f"dead band ±{band * 100:.0f} cm: {s:3d} switches, swings ±{swing * 100:.1f} cm")
+```
+
+---
+
+## Where on-off *works*
+
+On-off control is everywhere, because the hardware is cheap and the logic fits in one line.
+
+- **Heating and cooling.** Thermostats, fridges, ovens. Rooms warm up slowly, so the swing is small and nobody minds a degree.
+- **Water levels.** A pump that fills a tank between a low and a high float switch is on-off control with a very wide dead band.
+- **Simple robots.** A line follower that steers hard left or hard right depending on which sensor sees the line is on-off control too.
+
+It struggles when you need precision, when the system is fast compared with how often you can switch, or when every switch costs something. For a robot arm or a drone, you want a controller that can ask for a little or a lot. That's next.
+
+<Quiz
+  question="Which job suits on-off control best?"
+  options={["Holding a camera gimbal steady to a fraction of a degree", "Keeping a greenhouse between 18 °C and 22 °C", "Holding a drone at exactly 2 m"]}
+  answer={1}
+  feedback={["A gimbal needs smooth, precise corrections. Bang-bang would make the picture shake.", null, "A drone needs exactly the right thrust all the time. Full or nothing would bounce it up and down."]}
+  explain="A greenhouse changes slowly and a few degrees of swing are fine, so a heater with a wide dead band is cheap and good enough."
+/>
+
+<DeepDive title="Chattering on purpose: PWM">
+Most motor drivers are on-off devices too. A transistor is either fully on or fully off, because half-on wastes energy as heat. To get "40% power" the driver switches on and off thousands of times a second (often around 20 kHz) and stays on 40% of each cycle. This is **pulse-width modulation** (PWM). The motor's inductance and inertia smooth the pulses into an average. That's the same lag that made our cart swing, now working for you: when switching is much faster than the system can respond, the system only feels the average.
+
+On-off control that switches as fast as possible on purpose is also the idea behind **sliding-mode control**, which forces the state onto a chosen line and keeps it there by switching. It's very robust to disturbances. Its weakness is exactly the chattering you saw, and much of the research on it is about softening the switch near the line.
+
+The steady swing of an on-off loop is a **limit cycle**: a closed loop in state space that the system falls into from any start. Its size and period can be estimated without simulating, using a **describing function**, which approximates the switch by how strongly it passes on a sine wave of each amplitude.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Most controllers **hold** a **setpoint** against a world that pushes back.
+- **On-off** control pushes all or nothing. With momentum and **lag** it overshoots both ways and swings for ever.
+- Rapid switching around the setpoint is **chattering**. Noise makes it worse, and it wears hardware out.
+- A **dead band** (hysteresis) switches on below one threshold and off above another: fewer switches, bigger swing.
+
+</Recap>
+
+Next: a controller that pushes harder the further you are from the setpoint.

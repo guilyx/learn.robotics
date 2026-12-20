@@ -1,0 +1,220 @@
+## Reading a *step response*
+
+You now have three knobs, $K_p$, $K_i$ and $K_d$. Turning them by feel works for a while, but to tune well you need to say what "good" means in numbers.
+
+The standard test is the one you've been running all chapter: make the target jump, and record what happens. That record is the **step response**. Four numbers describe almost any step response:
+
+- **Rise time**: how long it takes to get from 10% to 90% of the way. It measures speed.
+- **Overshoot**: how far past its final value it goes, as a percentage of the move.
+- **Settling time**: when it gets within 2% of its final value and stays there.
+- **Steady-state error**: how far from the target it ends up.
+
+<StepAnatomy />
+
+Switch between the three controllers. The quick one rises almost twice as fast as the gentle one (0.44 s against 0.82 s) but overshoots by 21% and still ends 5 cm short. The jumpy one ends on the target, but overshoots by 45% and takes about 5 seconds to settle. No single number tells you which is best. Together they do.
+
+<Quiz
+  question="A response rises fast, overshoots by 5%, settles in 1 s, but ends 8 cm short of the target. Which term is missing or too weak?"
+  options={["P: it needs more gain to rise faster", "I: nothing is removing the steady-state error", "D: it needs more damping"]}
+  answer={1}
+  feedback={["It already rises fast. Speed isn't the problem.", null, "5% overshoot and a 1 s settle are already well damped."]}
+  explain="A leftover gap against a steady disturbance is exactly what the integral fixes. Everything else about this response is fine."
+/>
+
+---
+
+## Measure it *yourself*
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+M = 2.0         # kg, the cart
+FRICTION = 6.0  # N per m/s
+SLOPE = 2.0     # N, how hard the ramp pulls the cart back
+LAG = 0.1       # s, how long the motor takes to respond
+LIMIT = 20.0    # N, the most the motor can push either way
+DT = 0.01       # s, the loop runs 100 times a second
+
+class PID:
+    def __init__(self, kp, ki=0.0, kd=0.0, i_limit=None):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.i_limit = i_limit    # the most the I term may push, in N
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        self.integral += error * dt
+        if self.i_limit is not None and self.ki > 0:
+            cap = self.i_limit / self.ki
+            self.integral = max(-cap, min(cap, self.integral))
+        derivative = 0.0 if self.prev_error is None else (error - self.prev_error) / dt
+        self.prev_error = error
+        return self.kp * error + self.ki * self.integral + self.kd * derivative
+
+def step_test(pid, seconds=10, mass=M):
+    """Make the cart's target jump from 0 to 1 m. Returns times and positions."""
+    slope = SLOPE * mass / M      # a heavier cart is pulled down the ramp harder
+    x, v, force = 0.0, 0.0, slope
+    xs = []
+    for k in range(round(seconds / DT)):
+        u = max(-LIMIT, min(LIMIT, pid.update(1.0 - x, DT)))
+        force = force + (u - force) * DT / LAG
+        a = (force - slope - FRICTION * v) / mass
+        v = v + a * DT
+        x = x + v * DT
+        xs.append(x)
+    return np.arange(1, len(xs) + 1) * DT, np.array(xs)
+```
+
+Write a function that measures the four numbers from a recorded response. Use the last sample as the final value.
+
+```python exercise title="step_metrics(t, y, target)" hint="final = y[-1], start = y[0], step = final - start. Rise: t at the first y >= start + 0.9*step minus t at the first y >= start + 0.1*step (np.argmax on a boolean array finds the first True). Overshoot: max(0, (y.max() - final) / step * 100). Settling: the t of the last sample where abs(y - final) > 0.02 * abs(step), or 0.0 if there is none. Error: target - final."
+import numpy as np
+
+def step_metrics(t, y, target):
+    # t, y: numpy arrays of the same length (times and positions)
+    # return (rise_time, overshoot_percent, settling_time, steady_state_error)
+    ...
+```
+
+```python tests
+_t = np.arange(0, 10.001, 0.01)
+_r, _o, _s, _e = step_metrics(_t, 1 - np.exp(-_t), 1.0)
+assert abs(_r - np.log(9)) < 0.02, f"for 1 - exp(-t) the rise time should be ln 9 = 2.20 s, got {_r:.3f}"
+assert _o == 0, "1 - exp(-t) never overshoots, so overshoot should be 0"
+assert abs(_s - 3.91) < 0.02, f"1 - exp(-t) stays within 2% from about t = 3.91 s, got {_s:.3f}"
+assert abs(_e) < 1e-3, "it ends essentially on the target, so the error should be about 0"
+_z, _w = 0.5, 2.0
+_wd = _w * np.sqrt(1 - _z**2)
+_y = 1 - np.exp(-_z * _w * _t) * (np.cos(_wd * _t) + _z / np.sqrt(1 - _z**2) * np.sin(_wd * _t))
+_r, _o, _s, _e = step_metrics(_t, _y, 1.0)
+assert abs(_o - 16.3) < 0.3, f"this response overshoots by 16.3%, got {_o:.2f}%"
+_r, _o, _s, _e = step_metrics(_t, 0.8 * (1 - np.exp(-2 * _t)), 1.0)
+assert abs(_e - 0.2) < 1e-3, f"it settles at 0.8 with a target of 1, so the error should be 0.2, got {_e:.4f}"
+assert abs(_r - np.log(9) / 2) < 0.02, "rise time is measured against where it ends up (0.8), not the target"
+```
+
+```python solution
+import numpy as np
+
+def step_metrics(t, y, target):
+    final = y[-1]
+    start = y[0]
+    step = final - start
+    t10 = t[np.argmax(y >= start + 0.1 * step)]
+    t90 = t[np.argmax(y >= start + 0.9 * step)]
+    rise = t90 - t10
+    overshoot = max(0.0, (y.max() - final) / step * 100)
+    outside = np.abs(y - final) > 0.02 * abs(step)
+    settling = t[np.where(outside)[0][-1]] if outside.any() else 0.0
+    return rise, overshoot, settling, target - final
+```
+
+Now measure the "Quick" controller from the visual (P and D, $K_p = 40$, $K_d = 4$) on the real cart.
+
+```python run title="Measure a real response"
+t, y = step_test(PID(40, kd=4))
+rise, over, settle, err = step_metrics(t, y, 1.0)
+print(f"rise time      {rise:.2f} s")
+print(f"overshoot      {over:.1f} %")
+print(f"settling time  {settle:.2f} s")
+print(f"error          {err * 100:.1f} cm")
+```
+
+The same four numbers as the visual: 0.44 s, 21%, about 2 s and 5 cm.
+
+---
+
+## A tuning *recipe*
+
+There are many ways to tune a PID. This one works by hand on most robots, and only needs the step test you just wrote.
+
+1. **Start with P only.** Set $K_i = K_d = 0$. Raise $K_p$ until the response starts to oscillate and ring for a long time.
+2. **Back off.** Take $K_p$ to about half that value. You'll have a decent rise time and some overshoot.
+3. **Add D to damp.** Raise $K_d$ until the overshoot is small. Too much and the response gets sluggish and noisy.
+4. **Add I to remove the gap.** Raise $K_i$ slowly until the steady-state error goes away in reasonable time. Too much and the overshoot comes back. Clamp the integral.
+5. **Check, then nudge.** Run the step test again, and adjust one gain at a time.
+
+<UnderTheHood title="What each gain does, roughly">
+
+| Raise… | Rise time | Overshoot | Settling time | Steady-state error |
+| --- | --- | --- | --- | --- |
+| $K_p$ | shorter | bigger | small change | smaller (not zero) |
+| $K_i$ | shorter | bigger | longer | removed |
+| $K_d$ | small change | smaller | shorter | no effect |
+
+These are tendencies, not laws. Too much $K_d$ slows the response and amplifies noise; with lag, too much of anything rings. The table is a good guide for which knob to reach for next.
+</UnderTheHood>
+
+<DeepDive title="Ziegler–Nichols">
+In 1942 John Ziegler and Nathaniel Nichols published rules for picking PID gains from one experiment. Use P only and raise $K_p$ until the loop oscillates steadily, neither growing nor dying away. Call that gain the **ultimate gain** $K_u$ and the period of the oscillation $T_u$. Then:
+
+$$
+K_p = 0.6\,K_u, \qquad K_i = \frac{1.2\,K_u}{T_u}, \qquad K_d = 0.075\,K_u T_u
+$$
+
+For our cart's simulation, $K_u \approx 87$ N/m and $T_u \approx 1.07$ s, giving $K_p \approx 52$, $K_i \approx 98$, $K_d \approx 7$. On a small 5 cm step that overshoots by about 20%. The rules were designed for a fast, firm response (each swing about a quarter of the one before), not a gentle one. On the full 1 m step, the motor hits its limit and the big $K_i$ winds up: 86% overshoot, or 16% with the integral clamped at ±3 N.
+
+So treat Ziegler–Nichols as a starting point. Its real value is the idea underneath: $K_u$ and $T_u$ capture how much gain the loop can take and how fast it naturally swings, which is most of what you need to know to tune it. Relay auto-tuners in industrial controllers find $K_u$ and $T_u$ automatically, by deliberately running the loop on-off for a few cycles and measuring the swing.
+</DeepDive>
+
+---
+
+## Your *turn*
+
+Tune the cart. Same ramp, same 1 m step, and the controller clamps its integral at ±3 N, as in the last lesson. Hit all three goals at once: overshoot under 10%, settling under 2 s, and an error under 1 cm.
+
+<TuneChallenge />
+
+Follow the recipe. Find where P alone starts to ring, back off, add D until the overshoot is small, then add I until the gap closes. If the overshoot creeps back when you add I, a little more D usually fixes it.
+
+<Callout kind="tip" title="Stuck?">
+Many combinations pass. Try somewhere around $K_p = 40$ to 60, $K_d = 10$ to 15, and $K_i = 20$, then adjust.
+</Callout>
+
+---
+
+## No perfect *gains*
+
+Gains that pass today may not pass tomorrow. Load a 2 kg box on the cart and it now weighs 4 kg. The controller doesn't know.
+
+```python run title="Same gains, heavier cart"
+pid_gains = dict(kp=50, ki=20, kd=12, i_limit=3)
+
+for mass in [2.0, 3.0, 4.0]:
+    t, y = step_test(PID(**pid_gains), mass=mass)
+    rise, over, settle, err = step_metrics(t, y, 1.0)
+    print(f"{mass:.0f} kg cart: overshoot {over:4.1f} %, settles in {settle:.2f} s, error {err * 100:+.1f} cm")
+```
+
+Run it. On the 2 kg cart these gains pass easily: 1.6% overshoot, settled in under a second. At 3 kg they still pass. At 4 kg they fail all three: 11% overshoot, 2.6 s to settle, and the cart stops 2 cm short. That last one is a surprise until you remember the clamp: the heavier cart needs 4 N to hold on the ramp, and the integral was only allowed 3 N. This is why engineers leave a **margin**: they tune for a bit better than they need, so the robot still behaves when the battery sags, the load changes or the floor gets slippery. A controller that keeps working when the robot changes is called **robust**.
+
+Every choice is a trade:
+
+- **Fast vs. gentle.** A quicker rise needs a harder push, which means more overshoot, more motor current and more strain on the gears.
+- **Tight vs. quiet.** High gains follow the target closely but pass more sensor noise to the motor.
+- **Tuned vs. robust.** Gains tuned to one exact robot can fail on a slightly different one.
+
+<Quiz
+  question="Your robot passes all its step-response goals on the bench. In the field it carries heavy loads. What's the sensible move?"
+  options={["Nothing: it passed", "Re-run the step test with the heaviest load, and keep some margin on every goal", "Set every gain as high as it will go"]}
+  answer={1}
+  feedback={["It passed with one load. The heavy load is a different robot as far as the controller is concerned.", null, "High gains make it more sensitive to exactly the changes you're worried about."]}
+  explain="Test across the conditions the robot will meet, and tune so it passes all of them with room to spare. If one set of gains can't, robots switch gains by load or speed, which is called gain scheduling."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **step response** is described by **rise time**, **overshoot**, **settling time** and **steady-state error**.
+- To tune by hand: P until it rings, back off, add D to damp, add I to close the gap, clamp the integral, check.
+- **Ziegler–Nichols** turns the ultimate gain and period into starting gains. Expect to soften them.
+- Good gains are **robust**: they still work when the load, battery or ground changes. Leave a margin.
+
+</Recap>
+
+Next: PID only reacts to errors. The next lesson is about controllers that use what they know in advance.
