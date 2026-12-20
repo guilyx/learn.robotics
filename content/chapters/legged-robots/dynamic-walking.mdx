@@ -1,0 +1,270 @@
+## Walking is *falling*
+
+Stand up and start walking, and notice what you do first. You lean forwards. For a moment your weight is ahead of your feet and you're falling. Then a foot swings out and catches you. Then you fall again, over that foot, and the other foot catches you.
+
+People walk, and robots trot and run, with their centre of mass outside the support polygon much of the time. They stay up not by standing well but by stepping well: each step lands where it will catch the fall in progress. That's **dynamic balance**.
+
+To decide where to step, a robot needs a model of how it falls. The simplest useful one is the **linear inverted pendulum model** (LIPM):
+
+- all the robot's mass is in one point, the centre of mass, at a fixed height **h** above the ground;
+- it sits on a massless, telescopic leg whose foot is at a point **p** on the ground;
+- the leg pushes exactly hard enough to keep the centre of mass at height h.
+
+It's crude, but it captures the part that matters for where to step.
+
+<KeyIdea>
+Walking is a series of falls, each one caught by a *step*.
+</KeyIdea>
+
+---
+
+## The inverted *pendulum*
+
+Balance a broom upright on your palm. If the top leans a little, gravity pulls it further over, and the further it leans the harder it's pulled. The LIPM works the same way: the horizontal acceleration of the centre of mass grows with how far it's ahead of the foot.
+
+$$
+\ddot{x} = \frac{g}{h}\,(x - p)
+$$
+
+In words: the centre of mass accelerates away from the foot, in proportion to its distance from the foot, times gravity divided by its height. (Here $\ddot x$ is the acceleration, and g = 9.81 m/s².)
+
+<Predict
+  question="A robot's centre of mass is 0.8 m up, and it leans just 2 cm ahead of its foot, standing still. How long until it's leaning 50 cm ahead?"
+  min={0}
+  max={3}
+  step={0.05}
+  unit=" s"
+  answer={1.12}
+  tolerance={0.15}
+  explain="About 1.1 s. For most of that time it barely moves; then it speeds up dramatically. Falling from 2 cm to 50 cm takes only about 0.2 s longer than falling from 4 cm."
+/>
+
+<LipmFall />
+
+Let go and watch the plot. For half a second almost nothing happens, then the lean shoots up. Drag the body to lean it 4 cm instead: 0.92 s, only 0.2 s faster. Every time you halve the starting lean, you buy the same 0.2 s more.
+
+---
+
+## Falling *exponentially*
+
+That curve is an **exponential**. Starting at rest with a lean $x_0$ over the foot, the exact solution is
+
+$$
+x(t) = x_0 \cosh(\omega_0 t), \qquad \omega_0 = \sqrt{g / h}
+$$
+
+Once $\omega_0 t$ is bigger than about 2, $\cosh(\omega_0 t)$ is very close to $\tfrac12 e^{\omega_0 t}$, which doubles every $\ln 2 / \omega_0$ seconds. For h = 0.8 m, $\omega_0$ = 3.50 per second and the lean doubles every 0.20 s. That's where the "halve the lean, buy 0.2 s" rule comes from.
+
+The height sets the pace. Change the height of the centre of mass in the visual: from 2 cm, a robot 0.4 m tall leans 50 cm in 0.79 s, one 1.6 m tall in 1.58 s. Four times the height, twice the time, because time scales with $1/\omega_0 = \sqrt{h/g}$. Small robots have to react faster than big ones.
+
+<UnderTheHood title="Where the equation comes from">
+The leg can only push along itself, from the foot to the centre of mass. Call that push F. Keeping the height constant means its vertical part exactly cancels gravity: $F_\text{vertical} = mg$. Its horizontal part is in the same proportion as the leg's horizontal and vertical lengths:
+
+$$
+\frac{F_\text{horizontal}}{F_\text{vertical}} = \frac{x - p}{h}
+\quad\Rightarrow\quad
+m\ddot{x} = mg\,\frac{x - p}{h}
+$$
+
+Divide by m and you have the LIPM. It's linear (no sines or cosines of a leg angle), because the height is held constant. That's the "linear" in the name, and why it's so convenient: everything about it can be solved exactly.
+</UnderTheHood>
+
+<Quiz
+  question="Which robot gives its controller the least time to react to a small stumble?"
+  options={["A tall humanoid, centre of mass 1 m up", "A small toy biped, centre of mass 0.2 m up", "Both get the same time: gravity is the same"]}
+  answer={1}
+  feedback={["Taller means a smaller ω₀ and slower falling: more time to react.", null, "Gravity is the same, but ω₀ = √(g/h) depends on height too."]}
+  explain="ω₀ = √(9.81/0.2) ≈ 7.0 per second for the toy, against 3.1 for the humanoid. The toy's lean doubles in 0.1 s; the humanoid's in 0.22 s."
+/>
+
+---
+
+## The capture *point*
+
+Now give the robot a push. It's moving at speed v, over its foot. Where should it put its next foot so that it comes to a stop, exactly balanced over that foot?
+
+Step too short and the centre of mass is still moving forwards when it passes over the new foot: it keeps falling forwards. Step too far and it stops short of the foot and falls back. In between there's one spot that's exactly right, the **capture point**:
+
+$$
+\xi = x + \frac{\dot{x}}{\omega_0}
+$$
+
+In words: the capture point is ahead of the centre of mass by its speed divided by $\omega_0$. Standing still, it's right under the centre of mass. The faster it moves, the further ahead the capture point runs.
+
+<CapturePoint />
+
+Push the robot. The blue capture point jumps ahead: 0.17 m for a push of 0.6 m/s. While it falls, the capture point runs further ahead. Press "Step to capture point" and the robot glides to a stop over its new foot. Then try dragging the orange foot to land a little short, or a little past, and watch it fall.
+
+<Quiz
+  question="A robot with its centre of mass 0.8 m up is moving at 0.7 m/s. How far ahead of its centre of mass is its capture point?"
+  options={["0.7 m", "0.2 m", "0.56 m", "2.45 m"]}
+  answer={1}
+  feedback={["That's the speed in m/s. Divide it by ω₀.", null, "That's 0.7 × 0.8. Divide by ω₀ = √(g/h) instead.", "That's 0.7 × ω₀. Divide, don't multiply."]}
+  explain="ω₀ = √(9.81/0.8) = 3.50 per second, so the capture point is 0.7 / 3.50 = 0.2 m ahead."
+/>
+
+<DeepDive title="Why that point, exactly">
+Write the LIPM state as the centre of mass x and the capture point ξ (also called the **divergent component of motion**). Then
+
+$$
+\dot{\xi} = \omega_0 (\xi - p), \qquad \dot{x} = -\omega_0 (x - \xi)
+$$
+
+The capture point runs away from the foot exponentially, while the centre of mass is always pulled towards the capture point. If p = ξ, the first equation says ξ stands still, and the second says x slides towards it and stops. Anywhere else, ξ runs off and x follows it.
+
+Another way to see it: the **orbital energy** $E = \tfrac12 \dot x^2 - \tfrac12 \omega_0^2 (x - p)^2$ stays constant while one foot is down. To come to rest exactly over the foot (where x = p and $\dot x$ = 0) you need E = 0 with the body moving towards the foot, which gives $x - p = -\dot x / \omega_0$, so p = ξ. The capture point idea was introduced by Jerry Pratt and colleagues in 2006, for pushing humanoids around and having them catch themselves.
+</DeepDive>
+
+---
+
+## Code: catching a *fall*
+
+First the capture point, then one time step of the LIPM, using the Euler update from [Sense, think, act](/learn/sense-think-act/time-steps): work out the acceleration, update the speed, then the position.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+G = 9.81
+
+def capture_point(x, v, h, g=G):
+    """A working version, so later cells run even before the exercise is done. Yours replaces it."""
+    return x + v / math.sqrt(g / h)
+
+def lipm_step(x, v, p, h, dt, g=G):
+    """A working version, so later cells run even before the exercise is done. Yours replaces it."""
+    v = v + g / h * (x - p) * dt
+    return x + v * dt, v
+```
+
+```python exercise title="capture_point(x, v, h, g=9.81)" hint="omega0 = math.sqrt(g / h). Return x + v / omega0."
+import math
+
+def capture_point(x, v, h, g=9.81):
+    # x: centre of mass (m), v: its speed (m/s), h: its height (m)
+    # return where to step to come to a stop
+    ...
+```
+
+```python tests
+assert abs(capture_point(0.0, 0.7, 0.8) - 0.19990) < 1e-4, "at 0.7 m/s with h = 0.8 m, the capture point is about 0.2 m ahead"
+assert abs(capture_point(1.0, 0.0, 0.8) - 1.0) < 1e-12, "standing still, the capture point is right under the centre of mass"
+assert abs(capture_point(0.0, -0.35, 0.8) + 0.09995) < 1e-4, "moving backwards, the capture point is behind"
+assert capture_point(0.0, 0.5, 1.6) > capture_point(0.0, 0.5, 0.4), "a taller robot (smaller omega0) needs to step further for the same speed"
+```
+
+```python solution
+import math
+
+def capture_point(x, v, h, g=9.81):
+    omega0 = math.sqrt(g / h)
+    return x + v / omega0
+```
+
+```python exercise title="lipm_step(x, v, p, h, dt, g=9.81)" hint="a = g / h * (x - p); then v = v + a * dt; then x = x + v * dt (with the new v). Return (x, v)."
+def lipm_step(x, v, p, h, dt, g=9.81):
+    # one Euler step of the LIPM with the foot at p
+    # return the new (x, v)
+    ...
+```
+
+```python tests
+_x, _v = lipm_step(0.3, 0.0, 0.3, 0.8, 0.01)
+assert _x == 0.3 and _v == 0.0, "balanced exactly over the foot and still, nothing should change"
+_x, _v = lipm_step(0.02, 0.0, 0.0, 0.8, 0.01)
+assert abs(_v - 0.0024525) < 1e-9, f"2 cm ahead of the foot, the speed after 0.01 s should be 0.0024525 m/s, not {_v}"
+assert abs(_x - 0.020024525) < 1e-9, "update the position with the new speed: x + v * dt"
+_x, _v = lipm_step(0.0, 0.0, 0.1, 0.8, 0.01)
+assert _v < 0, "with the foot ahead of the centre of mass, it should accelerate backwards"
+```
+
+```python solution
+def lipm_step(x, v, p, h, dt, g=9.81):
+    a = g / h * (x - p)
+    v = v + a * dt
+    x = x + v * dt
+    return x, v
+```
+
+Now a push and a step. The robot is pushed to 0.5 m/s while standing over its foot. After 0.2 s it puts its next foot down: on the capture point, 5 cm short of it, or 5 cm past it.
+
+```python run title="Step on the capture point, or miss it"
+h, dt = 0.8, 0.001
+t = np.arange(1200) * dt
+for label, miss in [("on the capture point", 0.0), ("5 cm short", -0.05), ("5 cm past", 0.05)]:
+    x, v, p = 0.0, 0.5, 0.0
+    xs = []
+    for k in range(len(t)):
+        if k == 200:                     # 0.2 s after the push: step
+            p = capture_point(x, v, h) + miss
+        x, v = lipm_step(x, v, p, h, dt)
+        xs.append(x)
+    print(f"{label:22s} foot at {p:.3f} m, centre of mass ends {xs[-1] - p:+.3f} m from it")
+    plt.plot(t, xs, label=label)
+plt.axvline(0.2, linestyle="--", linewidth=1)
+plt.ylim(-0.2, 1.0)
+plt.xlabel("time (s)")
+plt.ylabel("centre of mass x (m)")
+plt.legend()
+plt.title("One step after a push")
+plt.show()
+```
+
+On the capture point, it comes to rest within about a centimetre of its new foot. Miss by 5 cm either way and a second later it's over 80 cm from the foot: on the ground. The leftover centimetre is the Euler step's small error, and an inverted pendulum amplifies every error. Run it for longer (change 1200 to 3000) and it slowly topples. Real robots deal with that the way you do: they measure again and adjust the next step every control loop.
+
+---
+
+## Walking as controlled *falls*
+
+To stop, step on the capture point. To keep walking, step a little short of it. The centre of mass then passes over the foot with some speed left, falls forwards again, and the next step catches it again. Choose each step's offset from the capture point carefully and the robot walks at a steady speed, never quite stopping and never quite falling. To speed up, step shorter; to slow down, step closer to the capture point.
+
+That's the whole trick behind dynamic walking: the robot doesn't try to stay over its feet, it keeps putting its feet where its momentum is taking it.
+
+<UnderTheHood title="The zero-moment point">
+A real foot isn't a point. It's a flat sole, and by pushing harder with the toes or the heel (ankle torque), the robot can move the point where the ground's push acts, anywhere within the sole. That point is the **centre of pressure**, also called the **zero-moment point** (ZMP). In the LIPM, p is really the ZMP, not the ankle.
+
+This gives a robot two ways to balance. **Ankle strategy**: shift the ZMP within the foot to nudge the capture point, good for small pushes. **Stepping strategy**: move the whole foot, for big pushes. The ZMP can never leave the support polygon, since the ground can only push, not pull. Standing still, the ZMP is right under the centre of mass, which is the static rule from the Staying upright lesson. Classic humanoid walking, from the 1990s on, planned a ZMP path that stayed safely inside the feet and worked out the centre-of-mass motion that would produce it.
+</UnderTheHood>
+
+---
+
+## How real robots *walk*
+
+The LIPM with capture-point stepping is a real control method, and versions of it run on humanoids today. Modern legged robots usually go further in one of two ways, often both.
+
+- **Model predictive control (MPC).** Many times a second, the controller predicts the robot's motion over the next fraction of a second with a simple model (the LIPM, or the body as a single rigid block) and solves an optimisation for the best foot forces and footholds. It applies the first part of the plan, then plans again from the new measurement. You met MPC in [Beyond PID](/learn/feedback-control/beyond-pid).
+- **Reinforcement learning (RL).** A neural network maps sensor readings straight to joint commands. It's trained in simulation, often with thousands of simulated robots practising at once on randomised terrain, with randomised masses, friction and pushes, and then transferred to the real robot. Learned controllers have proved especially robust on rough ground. See [Robots that learn](/learn/robot-learning/learning-by-reward).
+
+Under both, the ideas from this chapter still hold: feet must stay where the ground can push, the centre of mass has to be caught, and a fall left too long can't be caught at all.
+
+<Quiz
+  question="An MPC walking controller re-plans its next footholds 100 times a second. Why not plan once per step?"
+  options={["Planning once per step would be too slow to compute", "The robot's state drifts from the plan (pushes, slips, model errors), and an unstable system amplifies drift, so it must keep correcting", "Footholds change position on the ground"]}
+  answer={1}
+  feedback={["Planning per step would be less computing, not more.", null, "The ground doesn't move. The robot's prediction of its own motion is what goes stale."]}
+  explain="It's the same lesson as the Euler drift above. Inverted pendulums amplify errors, so the plan has to be refreshed from fresh measurements all the time: closed-loop control."
+/>
+
+<DeepDive title="Further reading">
+- Raibert's hopping robots (1980s) balanced by foot placement alone: put the foot ahead to slow down, behind to speed up. *Legged Robots That Balance* (1986) describes them.
+- Kajita and colleagues (2001 to 2003) introduced the 3D linear inverted pendulum and ZMP preview control, the basis of many humanoid walking planners.
+- Pratt and colleagues (2006) introduced the capture point; Koolen, Pratt and colleagues (2012) extended it to N-step capturability: which pushes can be recovered in one, two or N steps. You'll compute exactly that in the project.
+- Hwangbo and colleagues (2019) and Lee and colleagues (2020) trained quadruped controllers with RL in simulation and ran them on a real robot, including over rough terrain outdoors.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Dynamic balance** means staying up by stepping, with the centre of mass often outside the support polygon.
+- The **linear inverted pendulum model** keeps the centre of mass at height h above a point foot p: $\ddot x = (g/h)(x - p)$.
+- Falling is **exponential**, with rate $\omega_0 = \sqrt{g/h}$. Taller robots fall more slowly.
+- The **capture point** $\xi = x + \dot x/\omega_0$ is where to step to come to rest. Step short of it to keep walking.
+- Real robots refine this with the **ZMP**, **model predictive control** and **reinforcement learning**.
+
+</Recap>
+
+Next: the project. You'll recover a walking robot from pushes, one step or several, and find the biggest push it can survive.

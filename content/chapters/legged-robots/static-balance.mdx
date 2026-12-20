@@ -1,0 +1,246 @@
+## Where is the *weight*?
+
+A robot is made of parts: a body, legs, an arm, a battery, maybe a load it's carrying. Each part has a mass and a position. For balance, all of that boils down to one point: the **centre of mass** (CoM), the average position of the robot's mass.
+
+It's an average where heavy parts count for more, called a **weighted average**. Multiply each part's position by its mass, add those up, and divide by the total mass:
+
+$$
+x_\text{CoM} = \frac{m_1 x_1 + m_2 x_2 + \dots}{m_1 + m_2 + \dots}
+$$
+
+The same goes for y (and z). Gravity pulls on the whole robot as if all its mass sat at that one point.
+
+<Predict
+  question="A 10 kg body has its centre at x = 0. You hang a 2 kg load at x = 0.9 m. Where is the centre of mass of the two together?"
+  min={0}
+  max={0.9}
+  step={0.01}
+  unit=" m"
+  answer={0.15}
+  tolerance={0.03}
+  explain="(10 × 0 + 2 × 0.9) / (10 + 2) = 1.8 / 12 = 0.15 m. The load is far out but light, so it only pulls the centre of mass a sixth of the way towards it."
+/>
+
+<TipOver />
+
+Drag the hand out, and raise the load. With the arm straight out in front, this robot can hold 2 kg, just. At 2.5 kg the centre of mass passes the front feet and it tips over.
+
+---
+
+## Standing on a *polygon*
+
+Now look from above. Each foot on the ground is a point. Stretch a rubber band around all of them: the shape it makes is the **support polygon**. (Mathematicians call it the **convex hull** of the feet.)
+
+The rule for standing still is simple. Drop a plumb line from the centre of mass straight down. If it lands inside the support polygon, the robot is **statically stable**: it can stand there without moving, and gravity only presses it onto its feet. If it lands outside, gravity tips it over the nearest edge.
+
+<SupportPolygon />
+
+Drag the body around. As long as the centre of mass stays over the blue area, the robot stands. Push it past an edge and the readout turns crimson. Drag a foot outwards and the polygon grows.
+
+<KeyIdea>
+A robot stands still only if its centre of mass is above its *support polygon*.
+</KeyIdea>
+
+<Analogy title="A table and a tray">
+Put a heavy book in the middle of a table and nothing happens. Slide it out past the edge and it falls, because its weight is no longer over anything holding it up. A robot's whole body works like that book, with its feet as the table's edge.
+</Analogy>
+
+---
+
+## How much to *spare*?
+
+Inside or outside is a yes-or-no answer. A robot also wants to know how close it is to falling. The **stability margin** is the distance from the centre of mass (seen from above) to the nearest edge of the support polygon. A big margin means a big push is needed to tip it; zero means the slightest nudge will.
+
+Standing square, with feet at the corners of a 60 cm × 44 cm rectangle and the centre of mass in the middle, this robot has a margin of 22 cm: the distance to the long sides. It's always the nearest edge that counts, so a robot is easiest to tip sideways when its feet are closer together side to side than front to back.
+
+<UnderTheHood title="Computing the margin">
+List the polygon's corners counter-clockwise. For each edge from corner a to corner b, the **cross product** tells you which side of the edge the point p is on, and how far:
+
+$$
+d = \frac{(b_x - a_x)(p_y - a_y) - (b_y - a_y)(p_x - a_x)}{\lVert b - a \rVert}
+$$
+
+$d$ is positive if p is to the left of the edge (inside, for a counter-clockwise polygon) and negative to the right. The margin is the smallest $d$ over all edges. If any $d$ is negative, the point is outside. You'll write this in a moment.
+</UnderTheHood>
+
+<DeepDive title="Slopes, heights and pushes">
+"Straight down" means along gravity, not perpendicular to the ground. On a slope the support polygon lies on the slope, but you project the centre of mass vertically onto it. A tall robot standing across a slope has its CoM projection shifted downhill, so it loses margin on the downhill side: one reason walking robots crouch on steep ground.
+
+The margin in metres doesn't say how hard a push the robot can take. A heavier or taller robot needs a different push to tip by the same distance. Researchers use energy-based margins (the energy needed to roll the robot over the nearest edge) when that matters.
+</DeepDive>
+
+---
+
+## Lift a *foot*
+
+To walk, a robot has to lift feet. Each lifted foot leaves the support polygon, which shrinks.
+
+<Quiz
+  question="A four-legged robot stands with its feet at the corners of a rectangle and its centre of mass exactly in the middle. It lifts its left front foot. What happens?"
+  options={["Nothing: three feet are plenty", "The centre of mass sits exactly on the edge of the new triangle, with no margin at all", "It immediately falls forwards", "The support polygon gets bigger"]}
+  answer={1}
+  feedback={["Three feet can be enough, but look at where the triangle's long edge goes.", null, "It doesn't fall at once: the centre of mass is on the edge, not past it. But the tiniest push would tip it.", "Removing a corner can only make the polygon smaller."]}
+  explain="The remaining three feet form a triangle whose long edge is the rectangle's diagonal, and the diagonal passes right through the middle. Zero margin. To lift that foot safely, the robot first shifts its body towards the other three."
+/>
+
+<SupportPolygon lifted="LF" />
+
+Check it here: the left front foot is up and the margin reads zero. Drag the body back and to the right, away from the lifted foot, and the margin grows. A shift of 5 cm back and 5 cm to the right gives about 7 cm. Slow-walking quadrupeds do exactly this: shift, lift, step, put down, shift again.
+
+Now tap a second foot. Two feet make a line, not an area, and one foot makes a point. Neither has any room inside it, so a robot can't stand still on fewer than three feet. Standing on three is a **tripod**.
+
+Switch to six legs and lift every other foot (left front, right middle, left hind). The other three still make a big triangle with 14 cm of margin. A hexapod can walk while always standing on a tripod.
+
+---
+
+## Code: centre of *mass*
+
+Positions as NumPy arrays make the weighted average a one-liner. `masses` is a list of n masses; `positions` is an n × 2 (or n × 3) array, one row per part.
+
+```python setup
+import numpy as np
+
+def support_polygon(feet):
+    """Convex hull of the feet on the ground, counter-clockwise (Andrew's monotone chain)."""
+    pts = sorted(map(tuple, np.asarray(feet, dtype=float)))
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 1e-12:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 1e-12:
+            upper.pop()
+        upper.append(p)
+    return np.array(lower[:-1] + upper[:-1])
+
+FEET = {"LF": (0.3, 0.22), "RF": (0.3, -0.22), "LH": (-0.3, 0.22), "RH": (-0.3, -0.22)}
+```
+
+```python exercise title="centre_of_mass(masses, positions)" hint="Turn both into arrays. Multiply each row of positions by its mass with masses[:, None] * positions, sum down the rows with .sum(axis=0), then divide by masses.sum()."
+import numpy as np
+
+def centre_of_mass(masses, positions):
+    # masses: n numbers (kg); positions: n rows of coordinates (m)
+    # return the mass-weighted average position as a NumPy array
+    ...
+```
+
+```python tests
+import numpy as np
+_c = centre_of_mass([10, 2], [[0, 0], [0.9, 0]])
+assert np.allclose(_c, [0.15, 0]), f"a 10 kg body at 0 and a 2 kg load at 0.9 m should balance at (0.15, 0), not {_c}"
+_c = centre_of_mass([1, 1, 1, 1], [[1, 1], [-1, 1], [-1, -1], [1, -1]])
+assert np.allclose(_c, [0, 0]), "four equal masses at the corners of a square balance in the middle"
+_c = centre_of_mass([3, 1], [[0, 0, 0], [0, 0, 2]])
+assert np.allclose(_c, [0, 0, 0.5]), "it should work in 3D too: 3 kg at the origin and 1 kg 2 m up balance 0.5 m up"
+assert isinstance(_c, np.ndarray), "return a NumPy array"
+```
+
+```python solution
+import numpy as np
+
+def centre_of_mass(masses, positions):
+    masses = np.asarray(masses, dtype=float)
+    positions = np.asarray(positions, dtype=float)
+    return (masses[:, None] * positions).sum(axis=0) / masses.sum()
+```
+
+```python run title="The robot with the arm, at full stretch"
+# body, upper arm, forearm, load (x positions in metres, from the body's centre)
+masses = [10, 1, 1, 2]
+xs = [[0.0], [0.45], [0.85], [1.05]]
+print(f"centre of mass: {centre_of_mass(masses, xs)[0]:.3f} m ahead of the body centre")
+print("front feet:      0.250 m ahead")
+```
+
+---
+
+## Code: inside or *out*?
+
+Now the margin, using the cross-product formula from earlier. `polygon` is an array of corners in counter-clockwise order (the setup's `support_polygon` makes one from a list of feet).
+
+```python exercise title="stability_margin(p, polygon)" hint="Loop over the edges: a = polygon[i], b = polygon[(i + 1) % n]. Compute d = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / np.hypot(b[0] - a[0], b[1] - a[1]) and return the smallest d."
+import numpy as np
+
+def stability_margin(p, polygon):
+    # p: (x, y) of the centre of mass; polygon: corners, counter-clockwise
+    # return the smallest signed distance to an edge: positive inside, negative outside
+    ...
+```
+
+```python tests
+import numpy as np
+_rect = support_polygon(list(FEET.values()))
+assert abs(stability_margin((0, 0), _rect) - 0.22) < 1e-9, "standing square, the centre is 22 cm from the nearest (long) side"
+assert abs(stability_margin((0.25, 0), _rect) - 0.05) < 1e-9, "25 cm forward, the front edge is only 5 cm away"
+assert stability_margin((0.4, 0), _rect) < 0, "40 cm forward is past the front feet: the margin should be negative"
+_tri = support_polygon([FEET["RF"], FEET["LH"], FEET["RH"]])
+assert abs(stability_margin((0, 0), _tri)) < 1e-9, "with the left front foot up, the centre sits exactly on the diagonal: margin 0"
+assert abs(stability_margin((-0.05, -0.05), _tri) - 0.0699) < 1e-3, "shifting 5 cm back and 5 cm right should give about 7 cm of margin"
+```
+
+```python solution
+import numpy as np
+
+def stability_margin(p, polygon):
+    polygon = np.asarray(polygon, dtype=float)
+    n = len(polygon)
+    best = np.inf
+    for i in range(n):
+        a, b = polygon[i], polygon[(i + 1) % n]
+        d = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / np.hypot(b[0] - a[0], b[1] - a[1])
+        best = min(best, d)
+    return best
+```
+
+Use it to ask the question a slow-walking robot asks before every step: which foot can I lift right now?
+
+```python run title="Which foot can it lift?"
+body = np.array([-0.05, -0.05])   # body shifted 5 cm back and 5 cm right
+for lifted in FEET:
+    down = [xy for name, xy in FEET.items() if name != lifted]
+    m = stability_margin(body, support_polygon(down))
+    print(f"lift {lifted}: margin {m * 100:+5.1f} cm", "safe" if m > 0.02 else "")
+```
+
+Shifted back and to the right, only the left front foot has a comfortable margin. To lift any other, the robot first has to shift towards a different corner.
+
+---
+
+## When standing still *isn't enough*
+
+Everything here assumes the robot moves slowly, so its weight acts straight down. That's **static stability**, and slow walkers rely on it: keep three feet down and the centre of mass inside the triangle at every moment, and the robot can freeze mid-step without falling.
+
+Move fast and that stops being true. A running dog often has only two feet down, or none. Its centre of mass is moving, and momentum carries it across the gaps between footholds. That's **dynamic stability**: staying up by moving, the way a bicycle does. The next two lessons go from slow, safe gaits to fast, dynamic ones.
+
+<Quiz
+  question="A four-legged robot trots: it moves diagonal pairs of legs together, so only two feet are ever on the ground. Is it statically stable?"
+  options={["Yes, if its centre of mass is between the two feet", "No: two feet make a line, which has no area to stand inside", "Yes, because trotting is fast"]}
+  answer={1}
+  feedback={["Even right above the line, the margin is zero. It can't stand still like that.", null, "Speed is exactly what makes it not static. It relies on momentum to stay up."]}
+  explain="With two feet down the support polygon is a line, so the margin can never be positive. A trotting robot stays up dynamically, by moving its feet in time."
+/>
+
+<DeepDive title="From support polygon to ZMP">
+When the robot accelerates, the ground has to push sideways as well as up, and the point where the total ground force acts moves away from the CoM's projection. That point is called the **zero-moment point** (ZMP), or the **centre of pressure** on the feet. The general rule for not tipping is that the ZMP must stay inside the support polygon. Standing still, the ZMP sits right under the centre of mass, and you get back the static rule from this lesson. The last lesson of the chapter uses this idea.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- The **centre of mass** is the mass-weighted average of all the parts' positions.
+- The **support polygon** is the convex hull of the feet on the ground.
+- A robot is **statically stable** if its centre of mass, projected straight down, is inside the support polygon.
+- The **stability margin** is the distance to the nearest edge: positive inside, zero on the edge, negative outside.
+- Lifting a foot shrinks the polygon. Standing still needs at least three feet: a **tripod**.
+- Fast movement needs **dynamic stability**: momentum and well-timed steps instead of a big polygon.
+
+</Recap>
+
+Next: the patterns of lifting and placing feet that legged animals and robots use to walk, trot and run.

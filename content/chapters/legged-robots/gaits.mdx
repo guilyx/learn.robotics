@@ -1,0 +1,238 @@
+## A rhythm of *footfalls*
+
+Watch a dog walk, then trot, then run. The legs do roughly the same thing each time: lift, swing forwards, land, push back. What changes is the **timing**: which feet move together and which take turns.
+
+That timing pattern is a **gait**. It repeats every **cycle**, and it's usually drawn as a **gait diagram**: one row per leg, time running left to right, with a bar wherever that foot is on the ground.
+
+<GaitPlayer />
+
+This robot is walking. Read the diagram from the orange "now" line: three bars cross it, so three feet are on the ground and one is swinging. Follow one row and you'll see its foot spend three quarters of each cycle down and one quarter in the air.
+
+Press Pause and drag the diagram sideways to step through time. Watch the blue support polygon change shape as each foot lifts and lands.
+
+<Analogy title="A drum pattern">
+A gait is like a drum pattern for four drums. The tempo can change (that's the speed), but the pattern says which drums hit together and which take turns. A walk is four separate beats; a trot is two beats, each played on two drums at once.
+</Analogy>
+
+---
+
+## Duty factor and *phase*
+
+Two numbers describe each leg's part in the pattern.
+
+- The **duty factor** is the fraction of the cycle a foot spends on the ground. In the walk above it's 0.75: down for three quarters of the cycle, swinging for one quarter.
+- The **phase offset** is when, during the cycle, that foot touches down, as a fraction of the cycle from 0 to 1.
+
+The walk's offsets are spread evenly, a quarter cycle apart, in the order left hind, left front, right hind, right front:
+
+| Leg | Touches down at | On the ground for |
+| --- | --- | --- |
+| Left hind (LH) | 0 | 0 to 0.75 |
+| Left front (LF) | 0.25 | 0.25 to 1.0 |
+| Right hind (RH) | 0.5 | 0.5 to 1.25, so 0.5 to 1.0 and 0 to 0.25 |
+| Right front (RF) | 0.75 | 0.75 to 1.5, so 0.75 to 1.0 and 0 to 0.5 |
+
+Times past 1.0 wrap round into the next cycle, which is why the bars in the diagram look the same every cycle.
+
+<Quiz
+  question="In a walk, all four feet use a duty factor of 0.75. On average, how many feet are on the ground?"
+  options={["2", "3", "0.75", "4"]}
+  answer={1}
+  feedback={["That would be a duty factor of 0.5.", null, "0.75 is the fraction of time one foot is down. There are four feet.", "That would need a duty factor of 1: no foot ever lifts."]}
+  explain="Each foot is down 75% of the time, so on average 4 × 0.75 = 3 feet are down. With the walk's evenly spread offsets, it's exactly three at every moment."
+/>
+
+---
+
+## Walk, trot, *gallop*
+
+Change the phase offsets and you get a different gait. These are the classic four-legged ones:
+
+| Gait | Which feet move together | Typical duty factor |
+| --- | --- | --- |
+| **Walk** | none: four separate beats, a quarter cycle apart | 0.75 or more |
+| **Trot** | diagonal pairs: left front with right hind | about 0.5 |
+| **Pace** | same-side pairs: left front with left hind | about 0.5 |
+| **Bound** | front pair, then hind pair | below 0.5 |
+| **Gallop** | four separate beats, bunched into hind then front | well below 0.5 |
+
+<GaitPlayer gait="trot" />
+
+Try each one. In the trot, the bars come in matching pairs. In the bound and the gallop, there are gaps where no bar crosses the "now" line: moments with every foot in the air, called **flight phases**. Lower the trot's duty factor below 0.5 and it gets flight phases too: that's a running trot.
+
+<DeepDive title="Where gait diagrams come from">
+In 1878 Eadweard Muybridge photographed a galloping horse with a row of cameras and settled an old argument: at one moment in the stride, all four hooves are off the ground. In the 1960s and 70s the zoologist Milton Hildebrand classified the gaits of many species by two numbers, the duty factor and the phase lag between the hind and front feet on one side. Robotics borrowed his diagrams and vocabulary directly.
+
+Animals switch gaits as they speed up. Measurements on horses have found that each gait has a speed where it costs the least energy per metre, and that horses choosing their own pace tend to use speeds close to those.
+</DeepDive>
+
+---
+
+## Static or *dynamic*?
+
+From the last lesson: a robot standing on fewer than three feet can't be statically stable. So a gait is **statically stable** only if at every moment at least three feet are down, and the centre of mass is inside their triangle.
+
+For a four-legged walk, three feet down at every moment means a duty factor of at least 0.75. The readout above the robot measures the rest: the fraction of the cycle with the centre of mass inside the support polygon.
+
+<Quiz
+  question="A four-legged robot trots with a duty factor of 0.5. For what fraction of each cycle is it statically stable?"
+  options={["100%", "50%", "0%", "It depends on the speed"]}
+  answer={2}
+  feedback={["It never has three feet down.", "There's no moment with more than two feet down.", null, "Static stability is purely about where the feet and the centre of mass are. Speed doesn't change that check."]}
+  explain="At a duty factor of 0.5, each diagonal pair lands exactly as the other lifts, so there are always exactly two feet down: a line. The trot relies on dynamic balance."
+/>
+
+Check it in the trot above, then raise its duty factor. At 0.6 there are short moments with all four feet down, and it's statically stable 20% of the time; at 0.75, half the time. Now switch to the walk and lower its duty factor: at 0.7 it's stable 80% of the time, and below 0.75 there are moments with only two feet down.
+
+Speed changes nothing in that readout, because static stability is a check of geometry only. What speed changes is whether static stability matters. A slow robot that loses it falls; a fast one may be carried through by its momentum, which is the next lesson.
+
+<UnderTheHood title="Why the walk scrapes by">
+At a duty factor of exactly 0.75, the walk always has three feet down, but the margin touches zero twice per cycle. At the instant one hind foot lifts, the robot stands on the other three, and the centre of mass sits on the diagonal between two of them. Raise the duty factor to 0.8 and the margin never drops below a few millimetres. Slow-walking robots get more room by swaying their body towards the three supporting feet before each foot lifts, as you did by hand in the last lesson.
+</UnderTheHood>
+
+<DeepDive title="The order of the feet matters">
+The walk here lifts its feet in the order left hind, left front, right hind, right front: a **lateral sequence** (a hind foot, then the front foot on the same side). Swap to a **diagonal sequence** (left hind, right front, right hind, left front) with the same duty factor of 0.75, and the centre of mass is outside the triangle, or at best right on its edge, for the whole cycle. In 1968 McGhee and Frank proved that among regular four-legged gaits with a duty factor of at least 0.75, the lateral-sequence walk (the four-legged **wave gait**) has the largest stability margin. Many slow-walking quadruped robots use it.
+</DeepDive>
+
+---
+
+## Six legs: the *tripod*
+
+Six legs give more options. The favourite is the **tripod gait**: front and hind legs on one side move together with the middle leg on the other side. Two tripods take turns, each half a cycle.
+
+<GaitPlayer gait="tripod" />
+
+With a duty factor of 0.5, three feet are always down, in a wide triangle that always contains the centre of mass. For this robot the margin never drops below 7.6 cm. So a hexapod can walk at a fair pace and still be statically stable at every instant: it could freeze mid-stride and stay standing.
+
+For rough ground, hexapods switch to the **wave gait**: one leg at a time, rippling from back to front along each side, with a duty factor of 5/6. Five feet are always down. It's slow but very stable. Many insects use a tripod gait when they hurry and slower, wave-like patterns when they walk slowly.
+
+<Quiz
+  question="A six-legged robot uses a tripod gait but lowers the duty factor to 0.4. What changes?"
+  options={["Nothing: it still has a tripod down", "For part of each cycle, no feet are on the ground", "It gets more stable", "It has more feet down"]}
+  answer={1}
+  feedback={["Each tripod is now down for only 40% of the cycle; two tripods cover 80%.", null, "Less time on the ground can only mean less support.", "Fewer: on average 6 × 0.4 = 2.4 feet are down."]}
+  explain="Each tripod is down for 0.4 of the cycle and they're half a cycle apart, so for 20% of the cycle neither is down. The robot is in the air: it's running, not walking."
+/>
+
+---
+
+## Gaits *in code*
+
+A gait is easy to write down: a phase offset for each leg and one duty factor. From those you can work out the **contact schedule**: for each leg and each moment in the cycle, is the foot down?
+
+At phase u (0 to 1 through the cycle), a leg with offset φ has been down for (u − φ) mod 1 of a cycle since it last landed. Its foot is on the ground if that's less than the duty factor.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+LEGS = ["LF", "RF", "LH", "RH"]
+GAITS = {
+    "walk": ([0.25, 0.75, 0.0, 0.5], 0.75),
+    "trot": ([0.0, 0.5, 0.5, 0.0], 0.5),
+    "pace": ([0.0, 0.5, 0.0, 0.5], 0.5),
+    "bound": ([0.0, 0.0, 0.5, 0.5], 0.4),
+    "gallop": ([0.6, 0.5, 0.1, 0.0], 0.3),
+}
+
+def plot_gait(schedule, names, title):
+    """Draw a gait diagram: a bar wherever a foot is on the ground."""
+    n = schedule.shape[1]
+    for row, leg in enumerate(schedule):
+        k = 0
+        while k < n:
+            if leg[k]:
+                start = k
+                while k < n and leg[k]:
+                    k += 1
+                plt.barh(row, (k - start) / n, left=start / n, height=0.6, color="C0")
+            k += 1
+    plt.yticks(range(len(names)), names)
+    plt.gca().invert_yaxis()
+    plt.xlim(0, 1)
+    plt.xlabel("phase in the cycle")
+    plt.title(title)
+```
+
+```python exercise title="contact_schedule(offsets, duty, n=100)" hint="Make the phases with u = np.arange(n) / n. For each offset, (u - offset) % 1.0 < duty gives a row of True/False. Stack the rows with np.array([...])."
+import numpy as np
+
+def contact_schedule(offsets, duty, n=100):
+    # offsets: one phase offset per leg (0 to 1); duty: the duty factor
+    # return a boolean array with one row per leg and n columns (phases k / n):
+    # True where that foot is on the ground
+    ...
+```
+
+```python tests
+import numpy as np
+_s = contact_schedule([0.0, 0.5, 0.5, 0.0], 0.5, 100)
+assert _s.shape == (4, 100), f"one row per leg and n columns: expected shape (4, 100), got {_s.shape}"
+assert _s.dtype == bool, "return True/False values"
+assert (_s.sum(axis=0) == 2).all(), "a trot at duty factor 0.5 always has exactly two feet down"
+assert (_s[0] == _s[3]).all() and (_s[1] == _s[2]).all(), "in a trot, LF moves with RH and RF with LH"
+assert _s[0, 0] and not _s[1, 0], "a leg with offset 0 is down at the start of the cycle; one with offset 0.5 isn't"
+_w = contact_schedule([0.25, 0.75, 0.0, 0.5], 0.75, 100)
+assert (_w.sum(axis=1) == 75).all(), "with duty factor 0.75 each foot should be down for 75 of the 100 samples"
+assert (_w.sum(axis=0) == 3).all(), "the walk always has exactly three feet down"
+assert contact_schedule([0.0], 0.3, 10).tolist() == [[True, True, True, False, False, False, False, False, False, False]], "offset 0, duty 0.3, n = 10: down for the first 3 samples"
+```
+
+```python solution
+import numpy as np
+
+def contact_schedule(offsets, duty, n=100):
+    u = np.arange(n) / n
+    return np.array([(u - off) % 1.0 < duty for off in offsets])
+```
+
+```python run title="Five gaits, side by side"
+plt.figure(figsize=(9, 9))
+for i, (name, (offsets, duty)) in enumerate(GAITS.items()):
+    s = contact_schedule(offsets, duty, 200)
+    down = s.sum(axis=0)
+    plt.subplot(5, 1, i + 1)
+    plot_gait(s, LEGS, f"{name}: duty {duty}, feet down {down.min()} to {down.max()}")
+    if i < 4:
+        plt.xlabel("")
+plt.tight_layout()
+plt.show()
+```
+
+Each title gives the fewest and most feet down during the cycle. Only the walk never drops below three. The bound and the gallop reach zero: flight.
+
+---
+
+## Choosing a *gait*
+
+Why not always walk, if it's the safe one? Because it's slow. Each foot spends only a quarter of the cycle swinging forwards, so to go faster the legs must swing faster, and there's a limit to that. Trotting lets each leg swing for half the cycle, so the robot can take longer, quicker strides.
+
+So legged robots, like animals, pick a gait to suit the job:
+
+- **Rough or risky ground, carrying something fragile**: a slow, statically stable walk (or the wave gait, with six legs).
+- **Getting somewhere on ordinary ground**: a trot. It's the default gait of many four-legged robots, because it's fast, smooth and fairly easy to balance: the two diagonal feet straddle the centre of mass.
+- **Speed**: bounding or galloping, with flight phases, which needs the most careful control.
+
+<UnderTheHood title="Speed, stride and duty factor">
+The body moves forwards one **stride length** S every cycle of T seconds, so the speed is v = S / T. While a foot is down it can't move along the ground, so in the robot's frame it slides backwards by v × (duty factor × T) = S × duty factor. That distance has to fit in the leg's reach. Lowering the duty factor shortens that slide, so for the same leg the robot can lengthen its stride, or swing its legs less hurriedly at the same speed. In the visual above the stride is fixed at 0.3 m and the speed slider changes the cycle time.
+</UnderTheHood>
+
+<DeepDive title="Central pattern generators">
+Animals don't plan each footfall consciously. Networks of neurons in the spinal cord, called **central pattern generators**, produce rhythmic patterns by themselves, and the brain mostly adjusts their speed and coordination. Some robots copy this with a set of coupled oscillators, one per leg: the coupling between them sets the phase offsets, so changing one parameter can slide the whole pattern from a walk to a trot. Most modern quadrupeds instead decide contact timing in a model-based controller, or learn it, as the next lesson describes.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **gait** is the timing pattern of footfalls, drawn as a **gait diagram**: one bar per leg for each time its foot is down.
+- The **duty factor** is the fraction of the cycle a foot is down; the **phase offset** is when it lands.
+- **Walk**: four beats, duty factor ≥ 0.75, always three feet down: statically stable. **Trot**: diagonal pairs. **Pace**: same-side pairs. **Bound** and **gallop**: with flight phases.
+- Two feet down can't be statically stable, so trotting and running need **dynamic** balance.
+- Hexapods' **tripod gait** keeps three feet down at every moment, so it's statically stable at walking speed.
+
+</Recap>
+
+Next: how a robot balances when its centre of mass isn't over its feet at all: walking as a series of controlled falls.

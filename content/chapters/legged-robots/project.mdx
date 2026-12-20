@@ -1,0 +1,318 @@
+## Project: Catch *yourself*
+
+<Brief
+  goal="Simulate a walking robot as a linear inverted pendulum, recover it from pushes by stepping to its capture point, and find the biggest push it can survive in one step and in two."
+  time="30 min"
+  skills={["The linear inverted pendulum", "Capture point", "Foot placement", "Bisection search"]}
+>
+
+A walking robot, seen from the side, stands still over one foot with its centre of mass 0.8 m up. Someone shoves it. A step takes 0.3 s, and a leg can reach at most 0.4 m in front of (or behind) the centre of mass. Your controller decides where each foot lands. A gentle push needs one step; a harder one needs two or more; past a certain push, nothing helps.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+G = 9.81            # m/s²
+H = 0.8             # m, height of the centre of mass
+OMEGA = math.sqrt(G / H)   # 1/s, about 3.50
+T_STEP = 0.3        # s, from deciding to step until the foot lands
+MAX_STEP = 0.4      # m, furthest a foot can land from the centre of mass
+
+def lipm_step(x, v, p, dt):
+    """One Euler step of the LIPM (from the Walking is falling lesson), for comparison."""
+    v = v + OMEGA**2 * (x - p) * dt
+    return x + v * dt, v
+```
+
+---
+
+<Milestone n={1} title="Fall over one foot" />
+
+With the foot fixed at p, the LIPM $\ddot x = \omega_0^2 (x - p)$ has an exact solution. Starting from position $x_0$ and speed $v_0$, after t seconds:
+
+$$
+\begin{aligned}
+x(t) &= p + (x_0 - p)\cosh(\omega_0 t) + \frac{v_0}{\omega_0}\sinh(\omega_0 t) \\
+v(t) &= (x_0 - p)\,\omega_0 \sinh(\omega_0 t) + v_0 \cosh(\omega_0 t)
+\end{aligned}
+$$
+
+No time steps, no drift: one formula jumps straight to any time.
+
+```python exercise title="lipm(x0, v0, p, t)" hint="c = math.cosh(OMEGA * t) and s = math.sinh(OMEGA * t). Then x = p + (x0 - p) * c + v0 / OMEGA * s and v = (x0 - p) * OMEGA * s + v0 * c. Return (x, v)."
+import math
+
+def lipm(x0, v0, p, t):
+    # exact LIPM motion over a foot at p, starting from (x0, v0)
+    # return (x, v) after t seconds
+    ...
+```
+
+```python tests
+_x, _v = lipm(0.3, 0.0, 0.3, 2.0)
+assert abs(_x - 0.3) < 1e-12 and abs(_v) < 1e-12, "balanced over the foot and still, it should stay put"
+_x, _v = lipm(0.02, 0.0, 0.0, math.acosh(25) / OMEGA)
+assert abs(_x - 0.5) < 1e-9, "leaning 2 cm, it should reach 50 cm after acosh(25) / OMEGA, about 1.12 s"
+_x, _v = lipm(0.0, 0.5, 0.0, 0.3)
+assert abs(_x - 0.17915) < 1e-4 and abs(_v - 0.80223) < 1e-4, f"pushed to 0.5 m/s over the foot, after 0.3 s it should be at (0.179 m, 0.802 m/s), not ({_x:.3f}, {_v:.3f})"
+_x, _v = lipm(1.0, 0.0, 1.1, 0.5)
+assert _x < 1.0 and _v < 0, "with the foot ahead, it should fall backwards"
+```
+
+```python solution
+import math
+
+def lipm(x0, v0, p, t):
+    c = math.cosh(OMEGA * t)
+    s = math.sinh(OMEGA * t)
+    x = p + (x0 - p) * c + v0 / OMEGA * s
+    v = (x0 - p) * OMEGA * s + v0 * c
+    return x, v
+```
+
+```python run title="Exact vs Euler"
+t = np.linspace(0, 1.2, 121)
+exact = [lipm(0.02, 0.0, 0.0, ti)[0] for ti in t]
+
+x, v, euler = 0.02, 0.0, [0.02]
+for _ in range(120):
+    x, v = lipm_step(x, v, 0.0, 0.01)
+    euler.append(x)
+
+plt.plot(t, exact, label="exact (cosh)")
+plt.plot(t, euler, "--", label="Euler, dt = 0.01 s")
+plt.xlabel("time (s)")
+plt.ylabel("lean x - p (m)")
+plt.legend()
+plt.title("Leaning 2 cm and letting go")
+plt.show()
+print(f"after 1.2 s: exact {exact[-1]:.3f} m, Euler {euler[-1]:.3f} m")
+```
+
+Euler runs slightly ahead of the exact curve. It's close, but every simulation step adds a little error, and an unstable system grows it. The exact formula has no such problem, which is why the rest of the project uses it.
+
+---
+
+<Milestone n={2} title="Where to step" />
+
+The capture point is where the foot has to land for the robot to come to rest over it: $\xi = x + v / \omega_0$.
+
+```python exercise title="capture_point(x, v)" hint="Return x + v / OMEGA."
+def capture_point(x, v):
+    # where to step, for a centre of mass at x moving at v
+    ...
+```
+
+```python tests
+assert abs(capture_point(0.0, 0.5) - 0.142784) < 1e-5, "at 0.5 m/s the capture point is 0.143 m ahead"
+assert capture_point(2.0, 0.0) == 2.0, "standing still, it's right under the centre of mass"
+assert abs(capture_point(1.0, -0.7) - (1.0 - 0.7 / OMEGA)) < 1e-12, "moving backwards, it's behind"
+```
+
+```python solution
+def capture_point(x, v):
+    return x + v / OMEGA
+```
+
+Check that it works with the exact model: put the foot on the capture point and let a few seconds pass.
+
+```python run title="Step on it and wait"
+x, v = 0.18, 0.8                 # moving forwards at 0.8 m/s
+p = capture_point(x, v)
+for t in [0.5, 1.0, 2.0, 4.0]:
+    xt, vt = lipm(x, v, p, t)
+    print(f"t = {t} s: {abs(xt - p) * 1000:7.3f} mm from the foot, speed {vt:.5f} m/s")
+```
+
+The gap to the foot shrinks by a factor of $e^{\omega_0 t}$: by 4 s it's less than a thousandth of a millimetre. In the exact model, landing on the capture point really does stop the robot.
+
+---
+
+<Milestone n={3} title="Legs have limits" />
+
+A foot can't land just anywhere. In this robot it can land at most `MAX_STEP` (0.4 m) in front of or behind the centre of mass. If the capture point is within reach, step on it. If not, step as far towards it as the leg allows.
+
+```python exercise title="choose_foothold(x, v)" hint="Compute xi = capture_point(x, v), then clamp it between x - MAX_STEP and x + MAX_STEP: min(max(xi, x - MAX_STEP), x + MAX_STEP)."
+def choose_foothold(x, v):
+    # the capture point if the leg can reach it, otherwise as close as the leg can get
+    ...
+```
+
+```python tests
+assert abs(choose_foothold(0.0, 0.5) - capture_point(0.0, 0.5)) < 1e-12, "0.14 m ahead is within reach: step on the capture point"
+assert abs(choose_foothold(1.0, 3.0) - 1.4) < 1e-12, "a capture point 0.86 m ahead is out of reach: step the full 0.4 m"
+assert abs(choose_foothold(1.0, -3.0) - 0.6) < 1e-12, "the same backwards: step 0.4 m behind"
+```
+
+```python solution
+def choose_foothold(x, v):
+    xi = capture_point(x, v)
+    return min(max(xi, x - MAX_STEP), x + MAX_STEP)
+```
+
+---
+
+<Milestone n={4} title="Step, step, stop" />
+
+Now the whole recovery. The robot starts over its foot at x = 0, pushed to speed `v0`. Then, up to `max_steps` times:
+
+1. **Fall** for `T_STEP` seconds over the current foot (use `lipm`).
+2. **Step**: put the next foot down at `choose_foothold(x, v)` and record it.
+3. If that foothold is the capture point (to within 1e-9 m), the robot is **captured**: stop.
+
+Return the list of footholds and whether it was captured.
+
+```python exercise title="recover(v0, max_steps=6)" hint="x, v, p = 0.0, v0, 0.0. In the loop: x, v = lipm(x, v, p, T_STEP); xi = capture_point(x, v); p = choose_foothold(x, v); append p; if abs(xi - p) < 1e-9, return footholds, True. After the loop, return footholds, False."
+def recover(v0, max_steps=6):
+    x, v, p = 0.0, v0, 0.0
+    footholds = []
+    for _ in range(max_steps):
+        # fall for T_STEP, then step; stop once a step lands on the capture point
+        ...
+    return footholds, False
+```
+
+```python tests
+_f, _ok = recover(0.5)
+assert _ok and len(_f) == 1, "a 0.5 m/s push should be caught in one step"
+assert abs(_f[0] - 0.40825) < 1e-4, f"the first foot should land at 0.408 m, not {_f[0]:.3f} m (fall for T_STEP first, then step)"
+_f, _ok = recover(1.0)
+assert _ok and len(_f) == 2, "a 1.0 m/s push needs two steps"
+assert abs(_f[0] - 0.75831) < 1e-4 and abs(_f[1] - 0.92467) < 1e-4, f"for 1.0 m/s the footholds should be [0.758, 0.925], not {[round(f, 3) for f in _f]}"
+_f, _ok = recover(-0.5)
+assert _ok and _f[0] < 0, "a backwards push should be caught by a step backwards"
+_f, _ok = recover(2.0)
+assert not _ok and len(_f) == 6, "a 2.0 m/s push can't be caught: return all six footholds and False"
+_f, _ok = recover(1.0, max_steps=1)
+assert not _ok and len(_f) == 1, "with only one step allowed, 1.0 m/s is too much"
+```
+
+```python solution
+def recover(v0, max_steps=6):
+    x, v, p = 0.0, v0, 0.0
+    footholds = []
+    for _ in range(max_steps):
+        x, v = lipm(x, v, p, T_STEP)
+        xi = capture_point(x, v)
+        p = choose_foothold(x, v)
+        footholds.append(p)
+        if abs(xi - p) < 1e-9:
+            return footholds, True
+    return footholds, False
+```
+
+---
+
+<Milestone n={5} title="Watch it walk it off" />
+
+`recover` only returns the footholds. To see the motion, replay it with `lipm`, sampling each step finely, and plot the centre of mass with the footholds.
+
+```python run title="Three pushes"
+def replay(v0, footholds, settle=1.0, n=40):
+    """Times and centre-of-mass positions for a recovery, step by step."""
+    x, v, p, t0 = 0.0, v0, 0.0, 0.0
+    ts, xs, feet = [], [], [(0.0, 0.0)]
+    for f in footholds + [None]:
+        span = T_STEP if f is not None else settle
+        for k in range(n + 1):
+            xk, _ = lipm(x, v, p, span * k / n)
+            ts.append(t0 + span * k / n)
+            xs.append(xk)
+        if f is None:
+            break
+        x, v = lipm(x, v, p, span)
+        t0 += span
+        p = f
+        feet.append((t0, f))
+    return ts, xs, feet
+
+for i, v0 in enumerate([0.6, 1.0, 1.4]):
+    footholds, ok = recover(v0)
+    ts, xs, feet = replay(v0, footholds)
+    plt.plot(ts, xs, color=f"C{i}", label=f"push {v0} m/s: {len(footholds)} step(s)")
+    plt.scatter([t for t, _ in feet], [f for _, f in feet], color=f"C{i}", marker="^", s=50)
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.title("Centre of mass (lines) and footholds (triangles)")
+plt.legend()
+plt.show()
+```
+
+Each line is the centre of mass; each triangle is a foot landing. A 0.6 m/s push is caught in one step. At 1.0 m/s the first step can't reach the capture point, so the robot falls on a little further and catches itself with a second step; at 1.4 m/s it takes three. Every line flattens out once a foot lands on the capture point.
+
+---
+
+<Milestone n={6} title="How hard a push?" />
+
+Last question: what's the biggest push this robot can recover from in one step? In two?
+
+Whether `recover(v0, n)` succeeds flips from True to False at one particular speed. **Bisection** finds that speed: start with a range you know contains it, test the middle, and keep whichever half still contains the flip. Each test halves the range.
+
+```python exercise title="max_push(n_steps)" hint="lo, hi = 0.0, 3.0. Repeat 50 times: mid = (lo + hi) / 2; if recover(mid, n_steps)[1] is True, set lo = mid, else hi = mid. Return lo."
+def max_push(n_steps):
+    # the largest push speed (m/s) that recover can catch within n_steps steps
+    ...
+```
+
+```python tests
+_one = max_push(1)
+assert abs(_one - 0.8730) < 0.002, f"one step should catch pushes up to about 0.873 m/s, but max_push(1) gave {_one:.4f}"
+_two = max_push(2)
+assert abs(_two - 1.2268) < 0.002, f"two steps should catch pushes up to about 1.227 m/s, but max_push(2) gave {_two:.4f}"
+assert max_push(3) > _two, "more steps should allow a bigger push"
+```
+
+```python solution
+def max_push(n_steps):
+    lo, hi = 0.0, 3.0
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        if recover(mid, n_steps)[1]:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+```
+
+```python run title="Steps allowed vs biggest push"
+for n in [1, 2, 3, 4, 5, 10, 20]:
+    print(f"{n:2d} step(s): up to {max_push(n):.3f} m/s")
+print()
+print(f"one-step formula, OMEGA * MAX_STEP / cosh(OMEGA * T_STEP): {OMEGA * MAX_STEP / math.cosh(OMEGA * T_STEP):.3f} m/s")
+```
+
+A second step adds about 0.35 m/s of push the robot can take; a third, about 0.22 m/s more; each extra step helps less. The limit levels off near 1.81 m/s. Beyond that, every step lands short of a capture point that runs away faster than the legs can chase it.
+
+The one-step number has a formula. Pushed over its foot, after the step time the gap between capture point and centre of mass is $(v_0/\omega_0)\cosh(\omega_0 T)$, and that has to be within the leg's reach. So $v_0 \le \omega_0 L / \cosh(\omega_0 T)$: shorter step times and longer legs both help.
+
+---
+
+## You built *push recovery*
+
+You modelled a walking robot as a linear inverted pendulum, solved its motion exactly, and wrote a controller that catches it after a shove by placing its feet on the capture point, chasing it over several steps when one isn't enough. Then you measured its limits.
+
+<Recap>
+
+- `lipm` is the exact motion over one foot: cosh and sinh, no time steps.
+- `capture_point` is where to step to stop: $x + v/\omega_0$.
+- `choose_foothold` respects the leg's reach; `recover` chains falls and steps until one lands on the capture point.
+- One step catches up to 0.87 m/s here, two steps 1.23 m/s, and no number of steps more than about 1.81 m/s.
+
+</Recap>
+
+<Stretch>
+
+- Make the robot step faster: set `T_STEP = 0.2` and rerun milestone 6. How much does each limit grow? Then try a longer leg (`MAX_STEP = 0.5`).
+- Find the many-step limit on paper. Show that at each touchdown the gap d = ξ − x obeys $d_{k+1} = d_k \cosh(\omega_0 T) - L \sinh(\omega_0 T)$ while the steps are at full reach, and work out the speed where d stops shrinking.
+- Walk instead of stopping: aim each step a fixed 5 cm short of the capture point (still within reach) and plot the centre of mass over ten steps. Does it settle to a steady walking speed?
+- Add an ankle: during each step, let the foot's pressure point shift up to 5 cm towards the capture point. How much bigger a push can one step catch?
+- Add noise: measure x and v with a little random error before each step (`np.random.default_rng(0)`). How much error can the controller tolerate?
+
+</Stretch>
+
+Next chapter: robots that leave the ground altogether. Flying robots.

@@ -1,0 +1,171 @@
+## Where wheels *give up*
+
+On a smooth floor, nothing beats a wheel. It rolls with very little effort, it's simple, and a robot on three or four wheels stands still without trying.
+
+But a wheel needs ground under it all the way. A kerb, a flight of stairs, a gap between two paving slabs, a heap of rubble: any of them can stop a wheeled robot dead.
+
+<Predict
+  question="A robot has wheels with a radius of 10 cm. What's the tallest kerb it can roll up, even with perfect grip and strong motors?"
+  min={0}
+  max={30}
+  step={1}
+  unit=" cm"
+  answer={10}
+  tolerance={2}
+  explain="10 cm, the height of the axle. Below that, the kerb's edge touches the wheel under the axle and pushes it up and over. At axle height the edge pushes straight back, and no amount of torque lifts the wheel."
+/>
+
+<WheelsVsLegs />
+
+Try the kerb at 16 cm with each robot. Then try the gap and the stairs. The wheels stop at a 10 cm kerb and drop into any gap wider than 20 cm, their diameter. The walking robot steps up and over both. Legs have limits too: these ones manage a kerb of about 25 cm and a gap of 35 cm, and no more.
+
+<UnderTheHood title="Why the axle height is the limit">
+The ground pushes on a wheel along the line from the contact point to the axle. On flat ground that line is vertical: the floor holds the wheel up. At a kerb's edge it tilts. While the edge is below the axle, the push has an upward part, and if the tyre grips, driving the wheel lifts it onto the kerb. When the edge reaches axle height the push is horizontal, and there's nothing left to lift with.
+
+That's the geometric limit. Real wheels manage less, because the tyre has to grip the corner hard enough to climb it. This is why stair-climbing wheelchairs and rovers use big wheels, tracks or clusters of wheels that tumble over each step.
+</UnderTheHood>
+
+---
+
+## Footholds, not *ground*
+
+A wheel touches the ground along a continuous line. A foot touches it at one spot, then lifts and lands somewhere else. A walking robot only needs a **foothold**: a patch of ground solid and flat enough to stand on, every stride or so. What lies between footholds doesn't matter. It can be a gap, a pipe, a hole or a stair edge.
+
+That's why legs suit:
+
+- **Stairs and steps**: put a foot on each tread.
+- **Gaps and holes**: step over them.
+- **Rubble and rocks**: pick the stable stones and skip the loose ones.
+- **Soft ground**: a wheel can dig itself in, because it keeps pushing sideways on the same soft patch. A foot presses down and lifts away.
+
+Soft ground is a real risk for wheels. In 2009 NASA's Spirit rover broke through a crust into soft sand on Mars. Its wheels dug in, and months of careful driving never got it out.
+
+<KeyIdea>
+Wheels need *continuous* ground. Legs only need footholds.
+</KeyIdea>
+
+<Analogy title="Stepping stones">
+Crossing a stream on stepping stones is easy on foot and impossible on a bicycle. You only use the stones; the water between them doesn't matter to you. A walking robot crosses rough ground the same way.
+</Analogy>
+
+---
+
+## A leg is an *arm*
+
+Look at one leg on its own. It hangs from a **hip** on the robot's body, has a **knee** in the middle and ends in a **foot**. That's a two-link arm, upside down, whose hand is a foot. Many robot legs add a third joint at the hip that swings the leg out sideways.
+
+So everything from the [Inverse kinematics](/learn/inverse-kinematics/analytic-ik) chapter carries over. To put the foot on a foothold, the robot solves IK for the hip and knee angles. The ring of points an arm can reach becomes the patch of ground a leg can step on.
+
+<LegReach />
+
+Drag the foot onto the low ground, then up onto the step. The knee always bends backwards here, as on many robot dogs: of the two IK solutions, that's the one this robot picks. The blue stretches are this leg's possible footholds. Drag past them and the leg can't follow.
+
+```python setup
+import math
+
+def reachable(hip, foot, l1, l2):
+    """A working version, so later cells run even before the exercise is done. Yours replaces it."""
+    d = math.hypot(foot[0] - hip[0], foot[1] - hip[1])
+    return abs(l1 - l2) <= d <= l1 + l2
+```
+
+```python exercise title="reachable(hip, foot, l1, l2)" hint="Compute the distance between hip and foot with math.hypot. The foot is reachable if that distance is at least abs(l1 - l2) and at most l1 + l2."
+import math
+
+def reachable(hip, foot, l1, l2):
+    # hip and foot are (x, y) points in metres; l1 and l2 are the thigh and shin lengths
+    # return True if a two-link leg can put its foot there
+    ...
+```
+
+```python tests
+assert reachable((0, 0.36), (0.1, 0.0), 0.22, 0.22) is True, "a foothold 10 cm ahead of the hip, 36 cm below, is 37 cm away: within the 44 cm reach"
+assert reachable((0, 0.36), (0.3, 0.0), 0.22, 0.22) is False, "30 cm ahead and 36 cm below is 47 cm away: further than the 44 cm the leg can stretch"
+assert reachable((0, 0.36), (0.35, 0.12), 0.22, 0.22) is True, "the top of a 12 cm step, 35 cm ahead, is 42 cm away: reachable"
+assert reachable((0, 0), (0.05, 0), 0.3, 0.1) is False, "with a 30 cm thigh and a 10 cm shin the foot can't come closer than 20 cm to the hip"
+assert reachable((0, 0), (0, -0.44), 0.22, 0.22) is True, "exactly at full stretch still counts"
+```
+
+```python solution
+import math
+
+def reachable(hip, foot, l1, l2):
+    d = math.hypot(foot[0] - hip[0], foot[1] - hip[1])
+    return abs(l1 - l2) <= d <= l1 + l2
+```
+
+Now use it the way a walking robot would: given some candidate footholds, keep the ones the leg can reach. These are the leg and step from the picture above.
+
+```python run title="Which footholds can this leg reach?"
+hip = (0.0, 0.36)     # 36 cm above the ground
+candidates = [(-0.3, 0.0), (-0.1, 0.0), (0.15, 0.0), (0.25, 0.12), (0.35, 0.12), (0.45, 0.12)]
+
+for foot in candidates:
+    d = math.hypot(foot[0] - hip[0], foot[1] - hip[1])
+    verdict = "reachable" if reachable(hip, foot, 0.22, 0.22) else "too far"
+    print(f"foothold at x = {foot[0]:+.2f} m, height {foot[1]:.2f} m: {d * 100:.0f} cm away, {verdict}")
+```
+
+---
+
+## The price of *legs*
+
+Legs aren't free. Compared with wheels they cost three things.
+
+- **Motors.** Each leg usually has three motors (two at the hip, one at the knee), so a four-legged robot has about 12 and a six-legged one about 18, all of which need control, sensing and power. A wheeled robot often gets by with two.
+- **Balance.** A robot on four wheels stands still by itself. A walking robot is always lifting feet, so it has to keep its weight over the feet that are down. When it moves fast, it must actively balance every moment. The rest of this chapter is about how.
+- **Energy.** Walking robots raise and lower their body, speed each leg up and stop it again, and hold their own weight with motors even when standing still. On flat ground, wheels go much further on the same battery.
+
+<Quiz
+  question="Which job is the best fit for a legged robot?"
+  options={["Carrying shelves across a flat warehouse floor", "Inspecting a plant with stairs, pipes on the floor and open grates", "Delivering parcels along a long, smooth cycle path", "Mowing a flat lawn"]}
+  answer={1}
+  feedback={["Flat, smooth and predictable: wheels win on cost, energy and simplicity.", null, "Smooth all the way. Wheels would go further on a charge.", "A flat lawn has no obstacles a wheel can't handle."]}
+  explain="Stairs, pipes and grates break up the ground. Legs only need footholds, so they can cross it; wheels can't. Everywhere else, the cost of legs isn't worth it."
+/>
+
+<UnderTheHood title="Why standing still costs energy">
+An electric motor makes torque by pushing current through its windings. A bent knee holding up the body needs torque all the time, so the motor draws current all the time, even with nothing moving. A wheel's weight sits on its axle bearing, which needs no power at all. Some legged robots lock their joints or stand with straight legs when idle to save energy. Engineers compare vehicles with the **cost of transport**: the energy used per metre, per unit of weight. Legged robots score worse than wheeled ones on flat ground, though the best are steadily improving.
+</UnderTheHood>
+
+---
+
+## Six, four or *two*
+
+Legged robots are mostly named by their number of legs.
+
+- **Hexapods** (six legs) can lift three legs at once and still stand on the other three, like a camera tripod. They can walk without ever having to balance actively, which makes them steady but slow. They're common in research, education and hobby kits.
+- **Quadrupeds** (four legs) are the legged robots you're most likely to see at work today, inspecting plants, tunnels and building sites. They walk slowly with three feet down, or trot quickly on two diagonal feet, and then they must balance actively.
+- **Bipeds and humanoids** (two legs) are built to work in spaces designed for people: stairs, ladders, narrow corridors. With at most two small feet on the ground they're the hardest to balance.
+
+There are in-between designs too, such as quadrupeds with wheels on the ends of their legs: they roll on flat ground and step over obstacles.
+
+<Quiz
+  question="Why can a six-legged robot walk without ever needing to balance actively?"
+  options={["Six legs are stronger than four", "It can always keep three feet on the ground, enough to stand like a tripod", "Its body is lower to the ground", "It moves too slowly to fall"]}
+  answer={1}
+  feedback={["Strength isn't the issue. The question is whether it can stand while some feet are in the air.", null, "A low body helps a little, but it isn't the reason.", "Slowness helps, but only because it can keep three feet down at every moment."]}
+  explain="Three feet make a triangle, and as long as the robot's weight is over that triangle it can't tip. With six legs, there are always three left over to stand on. The next lesson makes this exact."
+/>
+
+<DeepDive title="A short history of walking machines">
+The first walking machines, in the 1960s and 70s, were large, slow and statically stable: they kept enough feet down to stand at every instant. In the early 1980s Marc Raibert's hopping robots, first at Carnegie Mellon and then at MIT, showed something different. A robot with a single springy leg could keep its balance while hopping and running, by choosing where to put its foot each hop. That idea, balance through foot placement, is the root of today's running quadrupeds and of the capture point you'll meet in this chapter.
+
+Humanoid walking took a parallel route. Planners based on the **zero-moment point** (an idea due to Miomir Vukobratović around 1970) let bipeds walk steadily by keeping a careful pressure point under the foot. Modern legged robots mix both traditions with optimisation and machine learning, as the last lesson of this chapter describes.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Wheels** are efficient but need continuous ground. A wheel can't roll up a step as high as its axle.
+- **Legs** only need **footholds**, so they cross stairs, gaps, rubble and soft ground.
+- A **leg** is a two- or three-joint arm whose hand is a foot. Placing a foot is inverse kinematics.
+- The price is many motors, constant balancing and more energy per metre.
+- **Hexapods** can always stand on a tripod; **quadrupeds** walk or trot; **bipeds** are the hardest to balance.
+
+</Recap>
+
+Next: what it takes for a walking robot to stand still without falling over.
