@@ -1,0 +1,229 @@
+## Small moves, small *changes*
+
+Turn the shoulder a tiny amount and the hand moves a tiny amount. Turn the elbow a little and the hand moves a little, in a different direction. For small enough moves, each joint pushes the hand along a straight arrow.
+
+Drag the elbow or the hand to change the pose. The yellow arrows at the hand show which way, and how fast, the hand moves when you turn each joint.
+
+<JacobianArrows />
+
+Two patterns to spot:
+
+- Each arrow is at right angles to the dashed line from its joint to the hand. A joint swings the hand round a circle, and the arrow points along that circle.
+- The further the hand is from a joint, the longer that joint's arrow. Turning the shoulder moves the hand further than turning the elbow by the same angle.
+
+<Analogy title="Opening a door">
+Open a door by a few degrees. The handle moves a few centimetres; a point near the hinge barely moves. And every point moves at right angles to the line back to the hinge. Robot joints are hinges: the further out the hand, the more it moves, always sideways to the line from the joint.
+</Analogy>
+
+<UnderTheHood title="The right-angle rule, in numbers">
+For a joint at $(x_j, y_j)$ turning at 1 rad/s, a hand at $(x_h, y_h)$ moves with velocity
+
+$$
+\big(-(y_h - y_j),\;\; x_h - x_j\big)
+$$
+
+That's the joint-to-hand vector turned 90° counter-clockwise. Its length is the joint-to-hand distance, in metres per second per rad/s. This works for any number of joints in a plane, which is how you'll get the Jacobian of a three-link arm later in this chapter without any calculus.
+</UnderTheHood>
+
+---
+
+## Arrows into a *matrix*
+
+Write the two arrows side by side as columns and you get a 2×2 table of numbers called the **Jacobian**, written J. It turns joint speeds into hand velocity:
+
+$$
+\begin{bmatrix} \dot x \\ \dot y \end{bmatrix} = J \begin{bmatrix} \dot\theta_1 \\ \dot\theta_2 \end{bmatrix}
+$$
+
+A dot over a letter means "how fast it changes": $\dot\theta_1$ is how fast the shoulder turns (in rad/s) and $\dot x$ how fast the hand moves along x (in m/s). In words: the hand's velocity is the shoulder's arrow times the shoulder's speed, plus the elbow's arrow times the elbow's speed.
+
+For the two-link arm:
+
+$$
+J = \begin{bmatrix} -L_1\sin\theta_1 - L_2\sin(\theta_1+\theta_2) & -L_2\sin(\theta_1+\theta_2) \\ L_1\cos\theta_1 + L_2\cos(\theta_1+\theta_2) & L_2\cos(\theta_1+\theta_2) \end{bmatrix}
+$$
+
+At θ1 = 30°, θ2 = 60° (the pose the visual starts in) that's
+
+$$
+J = \begin{bmatrix} -1.10 & -0.60 \\ 0.87 & 0.00 \end{bmatrix}
+$$
+
+So turning the elbow at 1 rad/s moves the hand straight left at 0.6 m/s. Turning the shoulder at 1 rad/s moves it up and to the left at 1.4 m/s, because the hand is 1.4 m from the shoulder.
+
+<KeyIdea>
+The Jacobian turns joint speeds into hand velocity. Each column is one joint's *push* on the hand.
+</KeyIdea>
+
+<Quiz
+  question="At that pose the shoulder's column is (−1.10, 0.87) and the elbow's is (−0.60, 0.00). The shoulder turns at 0.1 rad/s and the elbow holds still. What's the hand's velocity?"
+  options={["(−0.11, 0.087) m/s", "(−0.06, 0) m/s", "(−0.17, 0.087) m/s", "Zero: only one joint is moving"]}
+  answer={0}
+  feedback={[null, "That's the elbow's column times 0.1. But it's the shoulder that's turning.", "That adds both columns, as if the elbow were also turning at 0.1 rad/s.", "One moving joint is enough to move the hand."]}
+  explain="Only the shoulder turns, so the hand velocity is the shoulder's column times 0.1 rad/s: (−1.10 × 0.1, 0.87 × 0.1) = (−0.11, 0.087) m/s."
+/>
+
+<UnderTheHood title="Where the entries come from">
+Each entry is a **partial derivative**: how much one hand coordinate changes per radian of one joint, with the other joint held still. Start from forward kinematics,
+
+$$
+x = L_1\cos\theta_1 + L_2\cos(\theta_1+\theta_2), \qquad y = L_1\sin\theta_1 + L_2\sin(\theta_1+\theta_2)
+$$
+
+and differentiate. For example $\partial x / \partial\theta_2 = -L_2\sin(\theta_1+\theta_2)$, because only the second term depends on $\theta_2$. The four derivatives fill the matrix: row 1 is x, row 2 is y, column 1 is the shoulder, column 2 is the elbow.
+</UnderTheHood>
+
+---
+
+## Measure it with *finite differences*
+
+You don't need calculus to get a Jacobian. Nudge one joint by a tiny angle h, see how far the hand moves, and divide by h. That's a **finite difference**, and it works for any arm you can run forward kinematics on.
+
+```python setup
+import math
+import numpy as np
+
+L1, L2 = 1.0, 0.6
+
+def fk(theta1, theta2, l1=L1, l2=L2):
+    """Forward kinematics of the two-link arm: the hand position for two joint angles (radians)."""
+    x = l1 * math.cos(theta1) + l2 * math.cos(theta1 + theta2)
+    y = l1 * math.sin(theta1) + l2 * math.sin(theta1 + theta2)
+    return x, y
+
+def jacobian(theta1, theta2, l1, l2):
+    """A working version, so later cells run even before the exercise is done. Yours replaces it."""
+    s1, c1 = math.sin(theta1), math.cos(theta1)
+    s12, c12 = math.sin(theta1 + theta2), math.cos(theta1 + theta2)
+    return np.array([[-l1 * s1 - l2 * s12, -l2 * s12], [l1 * c1 + l2 * c12, l2 * c12]])
+```
+
+```python run title="Nudge each joint"
+t1, t2 = math.radians(30), math.radians(60)
+h = 1e-6                     # a tiny nudge, in radians
+
+x0, y0 = fk(t1, t2)
+x1, y1 = fk(t1 + h, t2)      # nudge the shoulder
+x2, y2 = fk(t1, t2 + h)      # nudge the elbow
+
+J = np.array([[(x1 - x0) / h, (x2 - x0) / h],
+              [(y1 - y0) / h, (y2 - y0) / h]])
+print(np.round(J, 3) + 0.0)
+```
+
+The same numbers as the formula. Now write the formula as a function. The tests check it against finite differences at several poses.
+
+```python exercise title="jacobian(theta1, theta2, l1, l2)" hint="Use s1 = math.sin(theta1), c1 = math.cos(theta1), s12 = math.sin(theta1 + theta2), c12 = math.cos(theta1 + theta2). Then J = [[-l1*s1 - l2*s12, -l2*s12], [l1*c1 + l2*c12, l2*c12]] as a numpy array."
+import math
+import numpy as np
+
+def jacobian(theta1, theta2, l1, l2):
+    # return the 2x2 Jacobian as a numpy array:
+    # column 0 = how the hand moves per rad of shoulder, column 1 = per rad of elbow
+    ...
+```
+
+```python tests
+def _numeric(t1, t2, l1, l2, h=1e-6):
+    cols = []
+    for d1, d2 in [(h, 0.0), (0.0, h)]:
+        xp, yp = fk(t1 + d1, t2 + d2, l1, l2)
+        xm, ym = fk(t1 - d1, t2 - d2, l1, l2)
+        cols.append([(xp - xm) / (2 * h), (yp - ym) / (2 * h)])
+    return np.array(cols).T
+
+_J = np.asarray(jacobian(math.radians(30), math.radians(60), 1.0, 0.6), dtype=float)
+assert _J.shape == (2, 2), f"return a 2x2 array, got shape {_J.shape}"
+assert np.allclose(_J, [[-1.1, -0.6], [0.8660254, 0.0]], atol=1e-6), f"at 30°, 60° expected [[-1.10, -0.60], [0.87, 0.00]], got {np.round(_J, 3).tolist()}"
+for _t1, _t2, _l1, _l2 in [(0.0, 0.0, 1.0, 0.6), (1.2, -0.7, 1.0, 0.6), (-2.5, 2.0, 1.0, 0.6), (0.4, 1.1, 0.5, 0.3)]:
+    _J = np.asarray(jacobian(_t1, _t2, _l1, _l2), dtype=float)
+    assert np.allclose(_J, _numeric(_t1, _t2, _l1, _l2), atol=1e-6), f"at theta1 = {_t1}, theta2 = {_t2}, l1 = {_l1}, l2 = {_l2} your Jacobian doesn't match finite differences"
+```
+
+```python solution
+import math
+import numpy as np
+
+def jacobian(theta1, theta2, l1, l2):
+    s1, c1 = math.sin(theta1), math.cos(theta1)
+    s12, c12 = math.sin(theta1 + theta2), math.cos(theta1 + theta2)
+    return np.array([[-l1 * s1 - l2 * s12, -l2 * s12],
+                     [ l1 * c1 + l2 * c12,  l2 * c12]])
+```
+
+---
+
+## When the arm gets *stuck*
+
+Before you look, think about a fully stretched arm.
+
+<Quiz
+  question="The arm is stretched straight out along the x axis (θ1 = 0°, θ2 = 0°). Which way can't the hand move at all, for that instant?"
+  options={["Along the arm: further out or back in", "Up or down", "Every way: it's stuck", "None: it can move any way"]}
+  answer={0}
+  feedback={[null, "Both joints swing the hand up or down here. Look at the arrows: they're at right angles to the lines back to each joint.", "Turning either joint still moves the hand, though only in one direction.", "Both arrows point the same way, so one direction is missing."]}
+  explain="With the arm straight, both joint-to-hand lines lie along the arm, so both arrows point across it. No mix of joint speeds moves the hand along the arm."
+/>
+
+<JacobianArrows ellipse showDet initialTheta1={20} initialTheta2={90} />
+
+The yellow ellipse shows every hand velocity the joints can make at the same combined joint speed. The two arrows end on it. A round ellipse means the hand moves about as easily in any direction. A long thin one means some directions are hard. Drag θ2 to 0° (straight) or 180° (folded back) and it squashes flat into a line.
+
+A pose where the hand loses a direction like this is called a **singularity**. One number tells you how close you are, the **determinant** of J. For this arm it is
+
+$$
+\det J = L_1 L_2 \sin\theta_2
+$$
+
+Its size is largest, 0.6 here, when the elbow is bent at ±90°, and it's zero when the arm is straight or folded.
+
+---
+
+## Close to *stuck*
+
+Exactly at a singularity, a direction is impossible. Near one, it's possible but expensive: the joints have to spin very fast to move the hand a little.
+
+Try it. The arm below works out the joint speeds it needs to move the hand in a straight line at 0.25 m/s, by solving the Jacobian equation backwards. Its motors top out at 1 rad/s.
+
+<SteerTheHand />
+
+Steer right. For a little over two seconds the hand keeps up its 0.25 m/s. Once the elbow is within about 40° of straight, the joints would need more than 1 rad/s, so the hand slows down. It's down to half speed by θ2 ≈ 19°, and it stops just short of straight, on the edge of the ring. Steer left and the same happens as the arm folds up.
+
+Here are the numbers. The hand is asked to move outwards along the arm at 0.1 m/s, from poses closer and closer to straight:
+
+```python run title="Joint speeds near a singularity"
+for elbow_deg in [90, 45, 10, 1]:
+    t2 = math.radians(elbow_deg)
+    J = jacobian(0.0, t2, L1, L2)
+    hx, hy = fk(0.0, t2)
+    outwards = np.array([hx, hy]) / math.hypot(hx, hy)    # unit arrow along the arm
+    speeds = np.linalg.solve(J, 0.1 * outwards)          # joint speeds for 0.1 m/s outwards
+    print(f"elbow {elbow_deg:>2} deg   det J = {np.linalg.det(J):.3f}   "
+          f"shoulder {speeds[0]:6.2f} rad/s   elbow {speeds[1]:6.2f} rad/s")
+```
+
+At 90° the elbow needs 0.19 rad/s. At 10° it needs 1.53 rad/s, and at 1° it needs 15.28 rad/s: ten times closer, ten times faster. Any method that inverts the Jacobian has to deal with this, and the next lesson shows how.
+
+<DeepDive title="The ellipse, singular values and manipulability">
+The ellipse is the image of the circle $\dot\theta_1^2 + \dot\theta_2^2 = 1$ under J. Its half-axes are the **singular values** $\sigma_1 \ge \sigma_2$ of J, and they point along its left singular vectors (from the SVD $J = U \Sigma V^\mathsf{T}$). The determinant is their product, $|\det J| = \sigma_1\sigma_2$, so the ellipse's area is $\pi\,|\det J|$.
+
+Yoshikawa (1985) called $w = \sqrt{\det(J J^\mathsf{T})}$ the **manipulability** of a pose; for a square J it equals $|\det J|$. Controllers often steer arms away from poses where $w$ is small, or watch the ratio $\sigma_1 / \sigma_2$ (the **condition number**), which blows up near a singularity.
+
+Six-joint arms have the same problem in 3D. The classic one is the **wrist singularity**: when the middle wrist joint is straight, the first and last wrist joints line up and do the same thing, and one rotation of the tool is lost. Industrial controllers slow down or refuse to plan straight-line moves through it.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Small joint moves give small hand moves. The **Jacobian** J collects them: hand velocity = J × joint speeds.
+- Each column of J is one joint's push on the hand: at right angles to the joint-to-hand line, as long as that line.
+- You can always measure J with **finite differences**: nudge a joint, see how far the hand moves, divide.
+- At a **singularity** (here: arm straight or folded) the columns line up and the hand loses a direction. $\det J = L_1 L_2 \sin\theta_2 = 0$ there.
+- Near a singularity, small hand moves need very fast joints.
+
+</Recap>
+
+Next: use the Jacobian to reach a target step by step, with an arm of any length.

@@ -1,0 +1,376 @@
+## Project: Draw with an *arm*
+
+<Brief
+  goal="Write an inverse kinematics solver for a three-link arm from scratch, then make the arm draw a star."
+  time="30 min"
+  skills={["Forward kinematics", "Finite differences", "Damped least squares", "Warm starting"]}
+>
+
+A three-link arm stands at the origin, with links of 0.8, 0.6 and 0.4 m. It holds a pen. You'll give it a list of points around a star, and it has to put the pen on each one in turn. There's no formula for this arm, so you'll build an iterative solver: forward kinematics, a Jacobian measured by nudging the joints, one damped step, then a loop that runs until the pen is within a tenth of a millimetre.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+LINKS = np.array([0.8, 0.6, 0.4])          # link lengths, metres
+START = np.radians([20.0, 30.0, 30.0])     # the arm's pose before it starts drawing
+
+def star(center=(0.9, 0.5), outer=0.35, inner=0.14, per_edge=12):
+    """Points around a five-pointed star, in drawing order, ending back where it started."""
+    corners = []
+    for i in range(10):
+        r = outer if i % 2 == 0 else inner
+        a = math.pi / 2 + i * math.pi / 5
+        corners.append((center[0] + r * math.cos(a), center[1] + r * math.sin(a)))
+    corners.append(corners[0])
+    pts = []
+    for (x0, y0), (x1, y1) in zip(corners[:-1], corners[1:]):
+        for s in np.linspace(0, 1, per_edge, endpoint=False):
+            pts.append((x0 + s * (x1 - x0), y0 + s * (y1 - y0)))
+    pts.append(corners[0])
+    return np.array(pts)
+
+def _jacobian_exact(theta):
+    """The Jacobian from the right-angle rule, used by the tests to check yours."""
+    angles = np.cumsum(theta)
+    p = np.zeros((len(theta) + 1, 2))
+    p[1:, 0] = np.cumsum(LINKS * np.cos(angles))
+    p[1:, 1] = np.cumsum(LINKS * np.sin(angles))
+    d = p[-1] - p[:-1]
+    return np.array([-d[:, 1], d[:, 0]])
+```
+
+---
+
+<Milestone n={1} title="Where is every joint?" />
+
+Start with forward kinematics, but return every joint, not only the hand: you'll want them to draw the arm. Each link's direction is the sum of all the joint angles up to it, so `np.cumsum` does most of the work.
+
+```python exercise title="fk3(theta, lengths=LINKS)" hint="angles = np.cumsum(theta). Make points = np.zeros((len(lengths) + 1, 2)), then points[1:, 0] = np.cumsum(lengths * np.cos(angles)) and points[1:, 1] = np.cumsum(lengths * np.sin(angles))."
+import numpy as np
+
+def fk3(theta, lengths=LINKS):
+    # theta: joint angles in radians, one per link
+    # return an array of shape (len(lengths) + 1, 2): the base (0, 0), each joint, then the hand
+    ...
+```
+
+```python tests
+_p = np.asarray(fk3(np.zeros(3)), dtype=float)
+assert _p.shape == (4, 2), f"return a 4x2 array (base, two elbows, hand), got shape {_p.shape}"
+assert np.allclose(_p, [[0, 0], [0.8, 0], [1.4, 0], [1.8, 0]]), "with all joints at 0 the arm lies straight along x: (0,0), (0.8,0), (1.4,0), (1.8,0)"
+assert np.allclose(fk3(np.array([math.pi / 2, 0, 0]))[-1], [0, 1.8]), "with theta1 = 90° the straight arm should point straight up, hand at (0, 1.8)"
+assert np.allclose(fk3(np.array([0, math.pi / 2, math.pi / 2])), [[0, 0], [0.8, 0], [0.8, 0.6], [0.4, 0.6]]), "angles add up along the chain: [0, 90°, 90°] should end at (0.4, 0.6)"
+assert np.allclose(fk3(np.array([0.3, -0.2]), np.array([1.0, 0.5]))[-1], [math.cos(0.3) + 0.5 * math.cos(0.1), math.sin(0.3) + 0.5 * math.sin(0.1)]), "use the lengths argument, so the function works for any number of links"
+```
+
+```python solution
+import numpy as np
+
+def fk3(theta, lengths=LINKS):
+    angles = np.cumsum(theta)
+    points = np.zeros((len(lengths) + 1, 2))
+    points[1:, 0] = np.cumsum(lengths * np.cos(angles))
+    points[1:, 1] = np.cumsum(lengths * np.sin(angles))
+    return points
+```
+
+```python run title="Draw the starting pose"
+p = fk3(START)
+print("hand at", np.round(p[-1], 3))
+plt.figure(figsize=(5, 5))
+plt.plot(p[:, 0], p[:, 1], "o-", linewidth=3, label="the arm")
+plt.plot(*star().T, ".", label="the star to draw")
+plt.axis("equal")
+plt.legend()
+plt.title("Start pose")
+plt.show()
+```
+
+---
+
+<Milestone n={2} title="A Jacobian by nudging" />
+
+You could write the Jacobian with the right-angle rule, but there's a method that works for any arm you can run forward kinematics on: nudge each joint a tiny bit both ways and see how the hand moves. Using a nudge in both directions, a **central difference**, is much more accurate than a one-sided one.
+
+$$
+J_{:,i} \approx \frac{\text{hand}(\theta + \varepsilon\, \mathbf{e}_i) - \text{hand}(\theta - \varepsilon\, \mathbf{e}_i)}{2\varepsilon}
+$$
+
+where $\mathbf{e}_i$ is 1 for joint i and 0 for the others.
+
+```python exercise title="numerical_jacobian(theta, eps=1e-6)" hint="J = np.zeros((2, len(theta))). For each joint i: d = np.zeros(len(theta)); d[i] = eps; J[:, i] = (fk3(theta + d)[-1] - fk3(theta - d)[-1]) / (2 * eps)."
+import numpy as np
+
+def numerical_jacobian(theta, eps=1e-6):
+    # return the 2 x len(theta) Jacobian of the hand position, by central differences
+    theta = np.asarray(theta, dtype=float)
+    ...
+```
+
+```python tests
+for _th in [START, np.radians([0.0, 0.0, 0.0]), np.radians([-70.0, 120.0, -45.0]), np.radians([170.0, -30.0, 95.0])]:
+    _J = np.asarray(numerical_jacobian(_th), dtype=float)
+    assert _J.shape == (2, 3), f"return a 2x3 array (x and y rows, one column per joint), got shape {_J.shape}"
+    assert np.allclose(_J, _jacobian_exact(_th), atol=1e-6), f"at {np.round(np.degrees(_th)).tolist()} degrees your Jacobian is {np.round(_J, 4).tolist()}, expected {np.round(_jacobian_exact(_th), 4).tolist()}"
+```
+
+```python solution
+import numpy as np
+
+def numerical_jacobian(theta, eps=1e-6):
+    theta = np.asarray(theta, dtype=float)
+    J = np.zeros((2, len(theta)))
+    for i in range(len(theta)):
+        d = np.zeros(len(theta))
+        d[i] = eps
+        J[:, i] = (fk3(theta + d)[-1] - fk3(theta - d)[-1]) / (2 * eps)
+    return J
+```
+
+---
+
+<Milestone n={3} title="One damped step" />
+
+Now one step of damped least squares, from the last lesson:
+
+$$
+\Delta\theta = J^\mathsf{T} \left(J J^\mathsf{T} + \lambda^2 I\right)^{-1} e
+$$
+
+where e is the error from the hand to the target. Use `np.linalg.solve(A, e)` rather than inverting the matrix: it's faster and more accurate.
+
+```python exercise title="dls_step(theta, target, lam=0.5)" hint="e = np.asarray(target) - fk3(theta)[-1]; J = numerical_jacobian(theta); return theta + J.T @ np.linalg.solve(J @ J.T + lam**2 * np.eye(2), e)."
+import numpy as np
+
+def dls_step(theta, target, lam=0.5):
+    # return the joint angles after one damped-least-squares step towards target
+    theta = np.asarray(theta, dtype=float)
+    ...
+```
+
+```python tests
+_tg = np.array([-0.5, 0.9])
+_new = np.asarray(dls_step(START.copy(), _tg), dtype=float)
+_J = _jacobian_exact(START)
+_ref = START + _J.T @ np.linalg.solve(_J @ _J.T + 0.25 * np.eye(2), _tg - fk3(START)[-1])
+assert _new.shape == (3,), "return an array of three joint angles"
+assert np.allclose(_new, _ref, atol=1e-6), f"expected {np.round(_ref, 4).tolist()}, got {np.round(_new, 4).tolist()}"
+assert np.linalg.norm(_tg - fk3(_new)[-1]) < np.linalg.norm(_tg - fk3(START)[-1]), "one step should bring the hand closer to the target"
+_big = np.asarray(dls_step(START, _tg, lam=5.0), dtype=float)
+assert np.abs(_big - START).max() < np.abs(_new - START).max(), "more damping (a bigger lam) should give a smaller step: use the lam argument"
+```
+
+```python solution
+import numpy as np
+
+def dls_step(theta, target, lam=0.5):
+    theta = np.asarray(theta, dtype=float)
+    e = np.asarray(target) - fk3(theta)[-1]
+    J = numerical_jacobian(theta)
+    return theta + J.T @ np.linalg.solve(J @ J.T + lam**2 * np.eye(2), e)
+```
+
+---
+
+<Milestone n={4} title="Solve to a tolerance" />
+
+Repeat the step until the hand is close enough. Two rules make the loop safe to use in a robot:
+
+- **Tolerance**: stop when the hand is within `tol` of the target. Check before each step, so a pose that's already there costs nothing.
+- **Iteration limit**: stop after `max_iters` steps whatever happens, so an unreachable target can't hang the robot.
+
+Return the joint angles and the number of steps taken, so the caller can tell whether it worked.
+
+```python exercise title="solve(target, theta0, tol=1e-4, max_iters=100)" hint="theta = np.asarray(theta0, dtype=float). Loop k over range(max_iters): if the distance from fk3(theta)[-1] to the target is below tol, return theta, k. Otherwise theta = dls_step(theta, target). After the loop, return theta, max_iters."
+import numpy as np
+
+def solve(target, theta0, tol=1e-4, max_iters=100):
+    # step from theta0 until the hand is within tol of target, or max_iters steps have been taken
+    # return (theta, steps_taken)
+    ...
+```
+
+```python tests
+_th, _k = solve((-0.5, 0.9), START)
+assert np.linalg.norm(fk3(_th)[-1] - np.array([-0.5, 0.9])) < 1e-4, "the hand should end within tol = 0.1 mm of (-0.5, 0.9)"
+assert 0 < _k <= 100, f"steps taken should be between 1 and 100, got {_k}"
+_th0, _k0 = solve(fk3(START)[-1], START)
+assert _k0 == 0 and np.allclose(_th0, START), "if the hand is already on the target, return theta0 and 0 steps"
+_thc, _kc = solve((-0.5, 0.9), START, tol=1e-2)
+assert _kc < _k, "a looser tolerance should need fewer steps: use the tol argument"
+_thu, _ku = solve((2.5, 0.0), START, max_iters=40)
+assert _ku == 40, "an unreachable target should stop after max_iters steps and report max_iters"
+assert np.all(np.isfinite(_thu)), "even when it can't reach, return real joint angles"
+```
+
+```python solution
+import numpy as np
+
+def solve(target, theta0, tol=1e-4, max_iters=100):
+    target = np.asarray(target, dtype=float)
+    theta = np.asarray(theta0, dtype=float)
+    for k in range(max_iters):
+        if np.linalg.norm(target - fk3(theta)[-1]) < tol:
+            return theta, k
+        theta = dls_step(theta, target)
+    return theta, max_iters
+```
+
+```python run title="One reachable target, one that isn't"
+theta, steps = solve((-0.5, 0.9), START)
+print(f"(-0.5, 0.9): {steps} steps, joint angles {np.round(np.degrees(theta), 1)} degrees")
+
+theta, steps = solve((2.5, 0.0), START)
+miss = np.linalg.norm(np.array([2.5, 0.0]) - fk3(theta)[-1])
+print(f"(2.5, 0.0):  {steps} steps, hand still {miss:.2f} m away")
+```
+
+The first target takes 11 steps. The second is 2.5 m away and the arm is only 1.8 m long: the solver uses all 100 steps and ends with the arm stretched straight towards it, 0.70 m short. Because `solve` reports its step count, the caller can tell the two apart.
+
+---
+
+<Milestone n={5} title="Trace a star" />
+
+Now draw. `star()` gives 121 points around a star, in order. Solve them one after another, and start each solve from the previous answer, not from `START`. That's called **warm starting**. Neighbouring points are only about 2 cm apart, so the last answer is nearly right already: each solve takes a few steps, and the arm moves smoothly instead of picking a different pose for each point.
+
+```python exercise title="trace(targets, theta0)" hint="theta = np.asarray(theta0, dtype=float); thetas = []. For each target: theta, _ = solve(target, theta); thetas.append(theta). Return np.array(thetas)."
+import numpy as np
+
+def trace(targets, theta0):
+    # solve every target in order, warm-starting each solve from the previous answer
+    # return an array of shape (len(targets), 3): one row of joint angles per target
+    ...
+```
+
+```python tests
+_tg = star()
+_ths = np.asarray(trace(_tg[:6], START), dtype=float)
+assert _ths.shape == (6, 3), f"return one row of three joint angles per target, got shape {_ths.shape}"
+for _i in range(6):
+    assert np.linalg.norm(fk3(_ths[_i])[-1] - _tg[_i]) < 1e-4, f"the hand should be within 0.1 mm of target {_i}"
+assert np.allclose(_ths[0], solve(_tg[0], START)[0]), "the first solve should start from theta0"
+assert np.allclose(_ths[1], solve(_tg[1], _ths[0])[0]), "each later solve should start from the previous answer (warm start), not from theta0"
+```
+
+```python solution
+import numpy as np
+
+def trace(targets, theta0):
+    theta = np.asarray(theta0, dtype=float)
+    thetas = []
+    for target in targets:
+        theta, _ = solve(target, theta)
+        thetas.append(theta)
+    return np.array(thetas)
+```
+
+```python run title="The arm draws a star"
+targets = star()
+thetas = trace(targets, START)
+pen = np.array([fk3(th)[-1] for th in thetas])
+
+plt.figure(figsize=(6, 6))
+for th in thetas[::12]:
+    p = fk3(th)
+    plt.plot(p[:, 0], p[:, 1], "o-", color="0.55", alpha=0.45)
+plt.plot(targets[:, 0], targets[:, 1], ".", markersize=5, label="targets")
+plt.plot(pen[:, 0], pen[:, 1], "-", linewidth=2, label="pen path")
+plt.axis("equal")
+plt.legend()
+plt.title("Drawing a star, one IK solve per point")
+plt.show()
+```
+
+Warm starting pays: solving each of the 121 points from `START` instead takes 1,220 steps in total, against 661 with warm starts.
+
+---
+
+<Milestone n={6} title="How good is the drawing?" />
+
+A drawing robot is judged by its **tracking error**: how far the pen ever gets from where it should be. Measure the worst case.
+
+```python exercise title="max_error(thetas, targets)" hint="For each pair (theta, target), compute np.linalg.norm(fk3(theta)[-1] - target). Return the largest."
+import numpy as np
+
+def max_error(thetas, targets):
+    # the largest distance between the hand and its target, over every point, in metres
+    ...
+```
+
+```python tests
+_tg = star()
+_ths = trace(_tg, START)
+_e = max_error(_ths, _tg)
+assert _e < 1e-4, f"every point of the star is reachable, so the worst error should be under 0.1 mm; got {_e * 1000:.3f} mm"
+_shifted = _tg + np.array([0.01, 0.0])
+assert abs(max_error(_ths, _shifted) - 0.01) < 2e-4, "move every target 1 cm and the worst error should be about 1 cm"
+_one = _tg.copy()
+_one[40] += np.array([0.0, 0.05])
+assert abs(max_error(_ths, _one) - 0.05) < 2e-4, "return the largest error, not the average"
+```
+
+```python solution
+import numpy as np
+
+def max_error(thetas, targets):
+    return max(np.linalg.norm(fk3(th)[-1] - t) for th, t in zip(thetas, targets))
+```
+
+```python run title="A star that's too big"
+print(f"small star: worst error {max_error(thetas, targets) * 1000:.3f} mm")
+
+big = star(center=(1.2, 0.6), outer=0.8, inner=0.32)
+too_far = np.linalg.norm(big, axis=1) - LINKS.sum()
+print(f"big star: {np.sum(too_far > 0)} of {len(big)} points are out of reach, the furthest by {too_far.max():.3f} m")
+
+big_thetas = trace(big, START)
+print(f"big star: worst error {max_error(big_thetas, big):.3f} m")
+pen = np.array([fk3(th)[-1] for th in big_thetas])
+
+plt.figure(figsize=(6, 6))
+plt.plot(big[:, 0], big[:, 1], ".", markersize=5, label="targets")
+plt.plot(pen[:, 0], pen[:, 1], "-", linewidth=2, label="pen path")
+circle = np.linspace(0, 2 * np.pi, 200)
+plt.plot(1.8 * np.cos(circle), 1.8 * np.sin(circle), "--", linewidth=1, label="reach: 1.8 m")
+plt.axis("equal")
+plt.legend()
+plt.title("Out of reach: the pen slides along the edge")
+plt.show()
+```
+
+The small star is drawn to within a tenth of a millimetre everywhere. For the big star, 18 of the 121 points are out of reach. There the damped solver stretches the arm towards each one and the pen slides along the edge of its reach. The worst error, 0.336 m, is exactly how far the furthest point is beyond 1.8 m: no pose could do better.
+
+---
+
+## You built an *IK solver*
+
+You built a complete inverse kinematics solver for an arm with no neat formula, from forward kinematics up, and used it to make the arm draw. The same loop, with more joints and a 3D Jacobian, runs inside real robot arms.
+
+<Recap>
+
+- `fk3` is forward kinematics for a chain of any length; it returns every joint so you can draw the arm.
+- `numerical_jacobian` measures the Jacobian by **central differences**: it works for any arm you can run forward.
+- `dls_step` is one step of **damped least squares**: fast, and calm near singularities and unreachable targets.
+- `solve` loops to a **tolerance** with an **iteration limit**, and reports how many steps it took.
+- `trace` **warm-starts** each solve from the last answer, which cuts the work and keeps the motion smooth.
+- The worst **tracking error** tells you how well it drew, and how far off it was where it couldn't reach.
+
+</Recap>
+
+<Stretch>
+
+- Draw the big star again with `dls_step(theta, target, lam=0.1)` inside `solve` (add a `lam` argument). Measure the worst error and the biggest joint jump between neighbouring points. What does too little damping do near the edge?
+- Give the arm joint limits: after each step, clip every angle to ±150° with `np.clip`. Can it still draw the star? Where does it struggle?
+- The arm has one more joint than it needs. Add a small secondary goal to each step: nudge the angles towards a comfortable pose (say all zeros) without moving the hand. Hint: anything of the form $(I - J^{+}J)\,z$ moves the joints without moving the hand.
+- Draw your own shape: a square, a circle, or the letters of your name.
+- So far the arm jumps from one solved pose to the next. In the Manipulators chapter you'll turn a list of poses like `thetas` into smooth motion with speed limits, and use IK to pick things up.
+
+</Stretch>
+
+Next chapter: Feedback control. Every joint angle you solved for needs a motor that gets there and stays there.

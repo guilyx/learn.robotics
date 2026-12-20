@@ -1,0 +1,222 @@
+## A triangle in every *arm*
+
+Brute force found the answers, but slowly and only roughly. For a two-link arm there's an exact answer, and it comes from school geometry.
+
+Look at the shoulder, the elbow and the hand. They're the corners of a triangle. You already know two of its sides: the links, 1.0 m and 0.6 m. The third side is the straight line from the shoulder to the target. Call its length **r**. Pythagoras gives it from the target: $r = \sqrt{x^2 + y^2}$.
+
+A triangle whose three sides you know has only one possible shape. So the target fixes the angle at the elbow.
+
+<IKTriangle focus="elbow" />
+
+Drag the target. The triangle changes shape, but its two link sides never change length. Drag it out of the ring and the triangle can't close: the links are too short (or the gap too small) to meet.
+
+---
+
+## The *elbow* angle
+
+The **law of cosines** links a triangle's three sides to one of its angles. For the angle γ (gamma) inside the elbow:
+
+$$
+r^2 = L_1^2 + L_2^2 - 2 L_1 L_2 \cos\gamma
+$$
+
+The joint angle the robot uses, θ2, measures how far the elbow bends away from straight. So θ2 = 180° − γ, which flips the sign of the cosine: cos θ2 = −cos γ. Put that in, use $r^2 = x^2 + y^2$, and rearrange:
+
+$$
+\cos\theta_2 = \frac{x^2 + y^2 - L_1^2 - L_2^2}{2 L_1 L_2}
+$$
+
+In words: take the squared distance to the target, subtract both squared link lengths, and divide by twice the two lengths multiplied together. That's the cosine of the elbow angle.
+
+For the target at (1.2, 0.5): $x^2 + y^2 = 1.69$, so cos θ2 = (1.69 − 1 − 0.36) / 1.2 = 0.275, and θ2 = ±74.0°. The ± is the pair of answers from the last lesson. Minus is elbow up, plus is elbow down.
+
+<Quiz
+  question="For a target 2 m from the shoulder, the formula gives cos θ2 = 2.2. What does that tell you?"
+  options={["The elbow angle is about 66°", "No angle has a cosine above 1, so the target is out of reach", "The arm has to fold right back", "There are more than two answers"]}
+  answer={1}
+  feedback={["A cosine is always between −1 and 1. Nothing has a cosine of 2.2.", null, "Folded back would be cos θ2 = −1, at the inner edge of the ring.", "It's the opposite: there are none."]}
+  explain="Cosines only go from −1 to 1. Above 1 means the target is further than the stretched-out arm (1.6 m); below −1 means it's inside the hole in the middle. Either way, no triangle exists."
+/>
+
+---
+
+## The *shoulder* angle
+
+With θ2 known, the shoulder angle is one direction minus another:
+
+- **φ** (phi) is the direction from the shoulder to the target: `atan2(y, x)`.
+- **β** (beta) is the angle between link 1 and that line. A bent elbow makes link 1 point a little away from the target.
+
+$$
+\theta_1 = \operatorname{atan2}(y,\, x) - \operatorname{atan2}(L_2 \sin\theta_2,\; L_1 + L_2 \cos\theta_2)
+$$
+
+<IKTriangle focus="shoulder" />
+
+For the target at (1.2, 0.5), φ = 22.6°. Elbow up (θ2 = −74.0°) gives β = −26.3°, so θ1 = 22.6° − (−26.3°) = 49.0°. Elbow down flips the signs of θ2 and β, so θ1 = 22.6° − 26.3° = −3.7°. These are the two clusters brute force found, now exact.
+
+<UnderTheHood title="Where the formula for β comes from">
+Turn the whole arm so that link 1 lies along the x axis (θ1 = 0). Forward kinematics then puts the hand at
+
+$$
+(L_1 + L_2\cos\theta_2,\;\; L_2\sin\theta_2)
+$$
+
+The direction of that point, seen from the shoulder, is β = atan2(L2 sin θ2, L1 + L2 cos θ2). Now turn the arm back by θ1: everything rotates together, so the hand's direction becomes θ1 + β. That direction has to be φ, the direction of the target. So θ1 = φ − β.
+
+Using `atan2` rather than `atan` matters here: it gets the quadrant right for targets behind the shoulder, where x is negative.
+</UnderTheHood>
+
+---
+
+## Write *ik_2link*
+
+Put both formulas into one function. The lesson has `fk(theta1, theta2, l1, l2)` from the Forward kinematics chapter ready, so the tests can check your answers by running them forwards again.
+
+```python setup
+import math
+
+L1, L2 = 1.0, 0.6
+
+def fk(theta1, theta2, l1=L1, l2=L2):
+    """Forward kinematics of the two-link arm: the hand position for two joint angles (radians)."""
+    x = l1 * math.cos(theta1) + l2 * math.cos(theta1 + theta2)
+    y = l1 * math.sin(theta1) + l2 * math.sin(theta1 + theta2)
+    return x, y
+
+def ik_2link(x, y, l1, l2, elbow_up=True):
+    """A working version, so later cells run even before the exercise is done. Yours replaces it."""
+    c = (x**2 + y**2 - l1**2 - l2**2) / (2 * l1 * l2)
+    if c > 1 or c < -1:
+        return None
+    theta2 = -math.acos(c) if elbow_up else math.acos(c)
+    return math.atan2(y, x) - math.atan2(l2 * math.sin(theta2), l1 + l2 * math.cos(theta2)), theta2
+```
+
+```python exercise title="ik_2link(x, y, l1, l2, elbow_up=True)" hint="c = (x**2 + y**2 - l1**2 - l2**2) / (2 * l1 * l2). If c > 1 or c < -1, return None. Otherwise theta2 = -math.acos(c) for elbow up (math.acos(c) for elbow down), then theta1 = math.atan2(y, x) - math.atan2(l2 * math.sin(theta2), l1 + l2 * math.cos(theta2))."
+import math
+
+def ik_2link(x, y, l1, l2, elbow_up=True):
+    # return (theta1, theta2) in radians that put the hand on (x, y), or None if it's out of reach
+    # elbow up bends the elbow clockwise (theta2 negative), elbow down counter-clockwise
+    ...
+```
+
+```python tests
+for _x, _y in [(1.2, 0.5), (0.3, 1.1), (-0.9, -0.4), (0.0, -0.7)]:
+    for _up in (True, False):
+        _s = ik_2link(_x, _y, 1.0, 0.6, elbow_up=_up)
+        assert _s is not None, f"({_x}, {_y}) is reachable, but ik_2link returned None"
+        _hx, _hy = fk(_s[0], _s[1], 1.0, 0.6)
+        assert abs(_hx - _x) < 1e-9 and abs(_hy - _y) < 1e-9, f"fk of your angles for ({_x}, {_y}), elbow_up={_up}, lands at ({_hx:.3f}, {_hy:.3f}) instead"
+_s = ik_2link(1.0, 0.6, 1.0, 0.6, elbow_up=False)
+assert abs(_s[0]) < 1e-9 and abs(_s[1] - math.pi / 2) < 1e-9, "(1.0, 0.6) elbow down should be theta1 = 0, theta2 = pi/2 (angles in radians)"
+assert ik_2link(1.2, 0.5, 1.0, 0.6, elbow_up=True)[1] < 0, "elbow up should give a negative theta2"
+assert ik_2link(1.2, 0.5, 1.0, 0.6, elbow_up=False)[1] > 0, "elbow down should give a positive theta2"
+assert ik_2link(2.0, 0.0, 1.0, 0.6) is None, "2 m away is out of reach: return None"
+assert ik_2link(0.1, 0.1, 1.0, 0.6) is None, "inside the hole in the middle is out of reach too: return None"
+_s = ik_2link(0.5, 0.4, 0.5, 0.5)
+assert _s is not None and max(abs(a - b) for a, b in zip(fk(_s[0], _s[1], 0.5, 0.5), (0.5, 0.4))) < 1e-9, "use the l1 and l2 arguments, not fixed link lengths"
+```
+
+```python solution
+import math
+
+def ik_2link(x, y, l1, l2, elbow_up=True):
+    c = (x**2 + y**2 - l1**2 - l2**2) / (2 * l1 * l2)
+    if c > 1 or c < -1:
+        return None
+    theta2 = -math.acos(c) if elbow_up else math.acos(c)
+    theta1 = math.atan2(y, x) - math.atan2(l2 * math.sin(theta2), l1 + l2 * math.cos(theta2))
+    return theta1, theta2
+```
+
+<UnderTheHood title="Right on the edge, and what to do out of reach">
+A target exactly at full stretch, (1.6, 0), is reachable with the arm straight. But computers round: with the formula as written, it gives
+
+```python
+c = (1.6**2 + 0**2 - 1.0**2 - 0.6**2) / (2 * 1.0 * 0.6)
+print(c)   # 1.0000000000000007
+```
+
+so `ik_2link` says out of reach, and `math.acos(c)` would raise an error. Real solvers allow a tiny tolerance: if c is over 1 by less than, say, 10⁻⁹, they set it to exactly 1.
+
+Some go further and **clamp** every c into [−1, 1]. Then an unreachable target gives the closest pose the arm has: stretched straight towards the target, or folded right back. Whether that's what you want depends on the job. A welding robot should stop and complain; a robot reaching to point at something can do its best.
+</UnderTheHood>
+
+---
+
+## Which *elbow*?
+
+The formula hands you two good answers. The robot has to pick one, and most solvers use a few simple rules:
+
+- **Stay close.** Pick the solution nearest to the current joint angles, so the arm makes a small move rather than a big swing.
+- **Respect joint limits.** Real joints can't turn all the way round. A solution beyond a limit is no solution at all.
+- **Avoid collisions.** Keep the elbow away from the table, the walls and people.
+
+<Quiz
+  question="The arm holds the elbow-up pose for (1.2, 0.5): θ1 = 49°, θ2 = −74°. The next target is 2 cm to the right. Which solution should it use?"
+  options={["Elbow up: θ1 = 47.9°, θ2 = −71.6°", "Elbow down: θ1 = −3.3°, θ2 = 71.6°", "Either: both put the hand in the same place"]}
+  answer={0}
+  feedback={[null, "To get there the elbow would swing through 146° and the shoulder through 52°, sweeping the whole arm around, all to move the hand 2 cm.", "Both reach the target, but the path between poses matters. One is a nudge; the other is a big swing."]}
+  explain="Staying elbow up means turning each joint by a degree or two. Switching would sweep the arm through a wide arc on the way, which is slow and could hit something."
+/>
+
+<DeepDive title="Formulas for real arms">
+Most six-joint industrial arms are designed so IK has a closed-form answer. Their last three joint axes (the wrist) all pass through one point, called a **spherical wrist**. Pieper showed in 1968 that this splits the problem in two: the first three joints place the wrist centre (triangles much like this lesson's), then the wrist joints set the hand's orientation. That gives up to 8 solutions, and the controller picks one with rules like the ones above.
+
+Tools such as IKFast (part of OpenRAVE) generate these formulas automatically from an arm's geometry. Arms without that structure, or with seven joints, use iterative methods instead, which is where this chapter goes next.
+</DeepDive>
+
+---
+
+## Drawing a *straight line*
+
+Robots often need the hand to move in a straight line: along a weld seam, across a table, down onto a part. With `ik_2link`, that's a loop: pick points along the line and solve each one.
+
+```python run autorun title="The hand goes straight, the joints don't"
+import numpy as np
+import matplotlib.pyplot as plt
+
+start, end = np.array([1.4, -0.5]), np.array([-0.2, 1.1])
+s = np.linspace(0, 1, 41)                     # 41 evenly spaced points
+points = start + s[:, None] * (end - start)
+angles = np.array([ik_2link(x, y, L1, L2, elbow_up=True) for x, y in points])
+along = s * np.linalg.norm(end - start)       # distance along the line, in metres
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4.2))
+left.plot(points[:, 0], points[:, 1], "--", label="the line")
+for t1, t2 in angles[::8]:
+    ex, ey = L1 * np.cos(t1), L1 * np.sin(t1)
+    hx, hy = fk(t1, t2)
+    left.plot([0, ex, hx], [0, ey, hy], "o-", color="0.4", alpha=0.6)
+left.set_aspect("equal")
+left.set_title("Arm poses along the line")
+left.legend()
+
+right.plot(along, np.degrees(angles[:, 0]), label="shoulder θ1")
+right.plot(along, np.degrees(angles[:, 1]), label="elbow θ2")
+right.set_xlabel("distance along the line (m)")
+right.set_ylabel("joint angle (degrees)")
+right.set_title("Joint angles")
+right.legend()
+plt.show()
+```
+
+The hand moves along a straight line in equal steps, but the joint angles follow curves. The elbow bends from −45° to −143° and then straightens to −95°: it bends most about 1.36 m along, where the line passes closest to the shoulder. Equal steps for the hand are not equal steps for the joints. The next lesson measures exactly how the two are linked.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Shoulder, elbow and hand form a triangle with sides $L_1$, $L_2$ and $r = \sqrt{x^2 + y^2}$.
+- The **law of cosines** gives the elbow: $\cos\theta_2 = \dfrac{x^2 + y^2 - L_1^2 - L_2^2}{2 L_1 L_2}$. The sign of θ2 picks elbow up or down.
+- The shoulder is a difference of directions: $\theta_1 = \operatorname{atan2}(y, x) - \operatorname{atan2}(L_2\sin\theta_2,\ L_1 + L_2\cos\theta_2)$.
+- If $|\cos\theta_2| > 1$, the target is out of reach.
+- Choose between solutions by staying close to the current pose, inside joint limits and clear of obstacles.
+
+</Recap>
+
+Next: what happens to the hand when the joints move a tiny bit. That's the Jacobian, and it's the key to IK for any arm.

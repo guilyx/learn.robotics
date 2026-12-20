@@ -1,0 +1,164 @@
+## From the hand *back*
+
+In the last chapter you went from joints to hand. Give the shoulder and elbow angles, and forward kinematics tells you where the hand ends up. There's always exactly one answer.
+
+Robots usually need the opposite. A camera spots a part on a conveyor belt at x = 1.2 m, y = 0.5 m. The arm has to pick it up. Nobody tells the arm its joint angles: it has to work them out from where the hand should go.
+
+Finding joint angles that put the hand at a chosen spot is called **inverse kinematics**, or **IK**. It runs forward kinematics backwards.
+
+- **Forward**: joint angles → hand position. One answer, every time.
+- **Inverse**: hand position → joint angles. Two answers, one, or none at all.
+
+<KeyIdea>
+Forward kinematics asks where the hand is. Inverse kinematics asks how to *get* it somewhere.
+</KeyIdea>
+
+<Analogy title="Reaching for a mug">
+You never think "shoulder 40°, elbow 75°" when you reach for a mug. You look at the mug and your arm gets there. Your brain solves inverse kinematics without telling you. A robot has to do it with arithmetic.
+</Analogy>
+
+---
+
+## Two ways to *reach*
+
+Here's a two-link arm like the ones in Forward kinematics: a 1.0 m upper link from the shoulder to the elbow, and a 0.6 m forearm from the elbow to the hand. As before, θ1 is the shoulder angle, measured from the x axis, and θ2 is how far the elbow bends away from straight.
+
+Drag the blue target around.
+
+<IKSolutions />
+
+For most targets there are two ways to put the hand there. The elbow can bend one way or the other, and the two poses are mirror images across the line from the shoulder to the target. They're called **elbow up** and **elbow down**.
+
+Both are correct. Which one the robot uses is a choice: the one nearer to where the arm already is, or the one that keeps the elbow clear of the table.
+
+<Quiz
+  question="Put the target at the start position (1.2, 0.5) and switch between elbow up and elbow down. What do you notice about θ2?"
+  options={["It's the same in both", "Same size, opposite sign", "The two add up to 180°", "There's no pattern"]}
+  answer={1}
+  feedback={["Look at the sign: one bends the elbow clockwise, the other counter-clockwise.", null, "−74° and 74° add up to 0°, not 180°.", "Try a few targets. The elbow angles always match in size."]}
+  explain="The elbow bends by the same amount, one way or the other: −74° for elbow up, 74° for elbow down. The shoulder angle changes to make up for it. You'll see why in the next lesson."
+/>
+
+---
+
+## Why *two*?
+
+Think about where the elbow can be.
+
+Link 1 is pinned at the shoulder, so the elbow is always somewhere on a circle of radius 1.0 m around the shoulder. Link 2 has to end on the target, so the elbow must also be 0.6 m from the target: somewhere on a circle of radius 0.6 m around it.
+
+The elbow has to be on both circles at once. Two circles cross at two points, touch at one, or miss each other completely.
+
+<ElbowCircles />
+
+Each crossing point is an answer: put the elbow there, and both links fit. Drag the target to the edge of the arm's reach and the circles touch: one answer, with the arm dead straight. Drag it further and they come apart: no answer at all.
+
+<DeepDive title="How many answers can there be?">
+The count depends on the arm and on what you ask for.
+
+- A **two-link planar arm** reaching a point: at most 2, as you've seen. (One odd exception: with equal links and the target exactly on the shoulder, the arm folds back on itself and any shoulder angle works, so there are infinitely many.)
+- A **three-link planar arm** reaching a point has more joints than it needs. It's **redundant**: for most targets there's a whole curve of solutions, because you can hold the hand still and still swing the elbows. Later in this chapter you'll steer an arm like this.
+- A **six-joint arm** in 3D reaching a full pose (a position and an orientation for the hand) has up to 16 solutions in general. Most industrial arms have a wrist whose last three axes meet at a point, which brings it down to at most 8: shoulder left or right, elbow up or down, wrist flipped or not.
+- A **seven-joint arm**, like many collaborative robots, is redundant again: infinitely many solutions, and the spare joint is used to keep the elbow out of the way.
+</DeepDive>
+
+---
+
+## Out of *reach*
+
+The circles also explain the shape of the workspace you met in Forward kinematics. The hand can't get further than 1.0 + 0.6 = 1.6 m from the shoulder: that's the arm fully stretched. It can't get closer than 1.0 − 0.6 = 0.4 m either: that's the elbow folded right back. Every target in the ring between is reachable, in two ways.
+
+<Quiz
+  question="Same arm: links of 1.0 m and 0.6 m. A target sits 0.3 m from the shoulder. How many solutions are there?"
+  options={["0", "1", "2", "Infinitely many"]}
+  answer={0}
+  feedback={[null, "One answer needs the target exactly on an edge: 0.4 m or 1.6 m away.", "Two answers need the target inside the ring, between 0.4 m and 1.6 m.", "That only happens with equal links and the target exactly on the shoulder."]}
+  explain="0.3 m is inside the hole in the middle. Even folded right back, the hand stays 0.4 m from the shoulder, so the circles never meet."
+/>
+
+Write the check every IK solver starts with: is the target in the ring?
+
+```python exercise title="can_reach(x, y, l1, l2)" hint="Work out r = math.hypot(x, y). The target is reachable when abs(l1 - l2) <= r <= l1 + l2."
+import math
+
+def can_reach(x, y, l1, l2):
+    # True if a two-link arm with links l1 and l2 (shoulder at the origin) can put its hand on (x, y)
+    ...
+```
+
+```python tests
+assert can_reach(1.2, 0.5, 1.0, 0.6) is True, "(1.2, 0.5) is 1.3 m away, inside the 0.4–1.6 m ring: reachable"
+assert can_reach(2.0, 0.0, 1.0, 0.6) is False, "2 m is further than 1.0 + 0.6 = 1.6 m: out of reach"
+assert can_reach(0.2, 0.1, 1.0, 0.6) is False, "about 0.22 m is inside the hole (closer than 1.0 - 0.6 = 0.4 m): out of reach"
+assert can_reach(0.0, -1.0, 1.0, 0.6) is True, "1 m straight down is in the ring: reachable"
+assert can_reach(1.6, 0.0, 1.0, 0.6) is True, "exactly 1.6 m away is reachable, with the arm straight"
+assert can_reach(0.5, 0.0, 0.3, 0.3) is True, "with two 0.3 m links there's no hole: 0.5 m is reachable"
+assert can_reach(0.05, 0.0, 0.3, 0.3) is True, "with equal links the hand can reach right in to the shoulder"
+```
+
+```python solution
+import math
+
+def can_reach(x, y, l1, l2):
+    r = math.hypot(x, y)
+    return abs(l1 - l2) <= r <= l1 + l2
+```
+
+---
+
+## Brute *force*
+
+The most direct way to run forward kinematics backwards: try every pair of angles and keep the ones that land on the target. Here that's every whole degree for both joints, keeping any pose whose hand ends up within 1 cm of (1.2, 0.5).
+
+```python setup
+import math
+
+L1, L2 = 1.0, 0.6
+
+def fk(theta1, theta2, l1=L1, l2=L2):
+    """Forward kinematics of the two-link arm: the hand position for two joint angles (radians)."""
+    x = l1 * math.cos(theta1) + l2 * math.cos(theta1 + theta2)
+    y = l1 * math.sin(theta1) + l2 * math.sin(theta1 + theta2)
+    return x, y
+```
+
+```python run title="Try every angle"
+target = (1.2, 0.5)
+checks = 0
+hits = []
+
+for a in range(-180, 180):          # shoulder, whole degrees
+    for b in range(-180, 180):      # elbow, whole degrees
+        checks += 1
+        x, y = fk(math.radians(a), math.radians(b))
+        if math.hypot(x - target[0], y - target[1]) < 0.01:
+            hits.append((a, b))
+
+print(f"{checks} poses checked")
+for a, b in hits:
+    print(f"  theta1 = {a:4d} deg, theta2 = {b:4d} deg")
+```
+
+It finds two clusters: θ1 = 49° with θ2 = −74° or −75° (elbow up), and θ1 = −4° with θ2 = 74° or 75° (elbow down). Those are the two answers from the visual, but it took 129,600 calls to `fk` to find them, and only to the nearest degree.
+
+<UnderTheHood title="Why brute force doesn't scale">
+Turning the shoulder by 1° swings a fully stretched hand by 1.6 m × 0.0175 rad ≈ 2.8 cm. So whole-degree steps only find a pose within about a centimetre of the target, at worst. To be sure of a millimetre you need steps of about 0.1°: 3,600 × 3,600, nearly 13 million checks, for every single target.
+
+Add joints and it gets hopeless. A six-joint arm at whole-degree steps has 360⁶ ≈ 2 × 10¹⁵ poses to check. Real solvers use either a formula (the next lesson) or a smarter search that heads straight for the answer (later in this chapter).
+</UnderTheHood>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Inverse kinematics (IK)** finds joint angles that put the hand at a chosen point. It's forward kinematics run backwards.
+- A two-link arm has **two** answers for most targets (**elbow up** and **elbow down**), **one** on the edge of its reach, and **none** outside it.
+- The reason: the elbow must sit on two circles at once, one around the shoulder and one around the target.
+- The reachable ring runs from $|L_1 - L_2|$ to $L_1 + L_2$ from the shoulder.
+- Trying every angle works, but it's slow and only roughly right.
+
+</Recap>
+
+Next: a formula that finds both answers exactly, using nothing but a triangle.

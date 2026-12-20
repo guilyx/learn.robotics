@@ -1,0 +1,276 @@
+## No formula *this time*
+
+The triangle trick worked because a two-link arm is a triangle. Add a third link and it isn't any more. Worse, a three-link arm in a plane can reach most points in infinitely many ways: you can hold the hand still and still swing the elbows. Real arms with six or seven joints have formulas that are long, special to each arm, or don't exist at all.
+
+There's a method that works for any arm. It needs only forward kinematics and the Jacobian, and it's a loop you already know from Sense, think, act:
+
+1. **Sense**: where is the hand now? Run forward kinematics.
+2. **Think**: how far is it from the target, and which joint moves would shrink the gap? Ask the Jacobian.
+3. **Act**: turn the joints a little.
+
+Repeat until the hand is close enough. This is **iterative IK**. Nothing physical moves while it runs: the robot is working out the angles in its head, and only sends the final answer to the motors.
+
+<KeyIdea>
+Iterative IK is a feedback loop that runs inside the robot's head: guess, check, *nudge*, repeat.
+</KeyIdea>
+
+<Analogy title="Hanging a picture">
+You don't calculate where to put your hands when you hang a picture. You hold it up, look, nudge the left side down a bit, look again, nudge again. Each nudge is small and based on what you see now. After a few rounds it's straight.
+</Analogy>
+
+---
+
+## Push towards the *target*
+
+The gap from the hand to the target is the **error**, an arrow from one to the other. Each joint has its Jacobian arrow: the direction that joint pushes the hand. If a joint's arrow points roughly along the error, turning that joint moves the hand towards the target. So turn it, and turn it more the better the two line up. If its arrow points away from the target, turn the joint backwards.
+
+"How well two arrows line up" is their **dot product**. Doing that for every joint at once is multiplying the error by the Jacobian **transposed** (rows and columns swapped), written $J^\mathsf{T}$:
+
+$$
+\Delta\theta = \alpha\, J^\mathsf{T} e
+$$
+
+Here e is the error, Δθ is the change to every joint angle, and α (alpha) is the **step size**, a small number you choose. This is the **Jacobian transpose** method.
+
+<IterativeIK method="transpose" methods="transpose" />
+
+Press Step a few times and watch each joint turn a little. The yellow arrow is the direction this step will push the hand. Then press Run: the hand reaches the target in 41 steps. Drag the target somewhere else, including outside the dashed circle, and run it again.
+
+<UnderTheHood title="It's gradient descent">
+Write the squared distance from hand to target as $E = \tfrac{1}{2}\lVert e \rVert^2$. Its gradient with respect to the joint angles is
+
+$$
+\nabla_\theta E = -J^\mathsf{T} e
+$$
+
+so $\Delta\theta = \alpha J^\mathsf{T} e$ is a step downhill on E: plain **gradient descent**, the same idea that trains neural networks. That explains both its strengths and its weaknesses. It always heads downhill and never needs to invert anything, so it can't blow up near a singularity. But it slows down as it gets close, and the right step size depends on the pose.
+</UnderTheHood>
+
+---
+
+## One step in *code*
+
+The setup for this lesson gives you a three-link arm with links of 0.8, 0.6 and 0.4 m: `arm_points(theta)` returns the base, both elbows and the hand, `hand(theta)` returns the hand, and `jacobian(theta)` returns the 2×3 Jacobian, built with the right-angle rule from the last lesson.
+
+```python setup
+import math
+import numpy as np
+
+LINKS = np.array([0.8, 0.6, 0.4])   # three links, in metres
+
+def arm_points(theta):
+    """Base, joint 2, joint 3 and hand for joint angles theta (radians), as a 4x2 array."""
+    angles = np.cumsum(theta)
+    pts = np.zeros((len(theta) + 1, 2))
+    pts[1:, 0] = np.cumsum(LINKS * np.cos(angles))
+    pts[1:, 1] = np.cumsum(LINKS * np.sin(angles))
+    return pts
+
+def hand(theta):
+    return arm_points(theta)[-1]
+
+def jacobian(theta):
+    """2x3 Jacobian: column i is (hand - joint i) turned by 90 degrees."""
+    p = arm_points(theta)
+    d = p[-1] - p[:-1]
+    return np.array([-d[:, 1], d[:, 0]])
+
+def transpose_step(theta, target, alpha=0.3):
+    """A working version, so later cells run even before the exercise is done. Yours replaces it."""
+    return np.asarray(theta, dtype=float) + alpha * jacobian(theta).T @ (np.asarray(target) - hand(theta))
+
+def pinv_step(theta, target):
+    """One pseudo-inverse step."""
+    return theta + np.linalg.pinv(jacobian(theta)) @ (target - hand(theta))
+
+def dls_step(theta, target, lam=0.5):
+    """One damped-least-squares step."""
+    J = jacobian(theta)
+    return theta + J.T @ np.linalg.solve(J @ J.T + lam**2 * np.eye(2), target - hand(theta))
+```
+
+```python exercise title="transpose_step(theta, target, alpha=0.3)" hint="error = np.asarray(target) - hand(theta), then return np.asarray(theta, dtype=float) + alpha * jacobian(theta).T @ error."
+import numpy as np
+
+def transpose_step(theta, target, alpha=0.3):
+    # theta: joint angles (radians), target: (x, y)
+    # return the new joint angles after one Jacobian-transpose step
+    ...
+```
+
+```python tests
+_th = np.radians([20.0, 30.0, 30.0])
+_tg = np.array([-0.5, 0.9])
+_new = transpose_step(_th.copy(), _tg)
+assert _new is not None and np.shape(_new) == (3,), "return an array of three joint angles"
+_ref = _th + 0.3 * jacobian(_th).T @ (_tg - hand(_th))
+assert np.allclose(_new, _ref, atol=1e-9), f"expected {np.round(_ref, 4).tolist()}, got {np.round(_new, 4).tolist()}"
+assert np.linalg.norm(_tg - hand(_new)) < np.linalg.norm(_tg - hand(_th)), "one step should bring the hand closer to the target"
+assert np.allclose(transpose_step(_th, _tg, alpha=0.0), _th), "with alpha = 0 the angles shouldn't change"
+assert np.allclose(transpose_step(_th, _tg, alpha=0.1), _th + 0.1 * jacobian(_th).T @ (_tg - hand(_th))), "use the alpha argument"
+_copy = _th.copy()
+transpose_step(_th, _tg)
+assert np.allclose(_th, _copy), "don't change the theta you were given; return a new array"
+```
+
+```python solution
+import numpy as np
+
+def transpose_step(theta, target, alpha=0.3):
+    error = np.asarray(target) - hand(theta)
+    return np.asarray(theta, dtype=float) + alpha * jacobian(theta).T @ error
+```
+
+Now repeat it until the hand is within 1 mm, from the same start and target as the visual:
+
+```python run title="Step, check, repeat"
+theta = np.radians([20.0, 30.0, 30.0])
+target = np.array([-0.5, 0.9])
+
+for k in range(1, 201):
+    theta = transpose_step(theta, target, alpha=0.3)
+    error = np.linalg.norm(target - hand(theta))
+    if k % 5 == 0 or error < 0.001:
+        print(f"step {k:3d}: hand is {error * 100:6.2f} cm from the target")
+    if error < 0.001:
+        break
+
+print("joint angles (degrees):", np.round(np.degrees(theta), 1))
+```
+
+Near the end, the error halves about every five steps: 6.18 cm, 3.16, 1.60, 0.81 and so on. Steady, but slow.
+
+---
+
+## How big a *step*?
+
+The step size α decides how far each step goes. Try four values, each for up to 200 steps:
+
+```python run title="Too small, about right, too big"
+target = np.array([-0.5, 0.9])
+for alpha in [0.05, 0.3, 1.0, 2.0]:
+    theta = np.radians([20.0, 30.0, 30.0])
+    for k in range(1, 201):
+        theta = transpose_step(theta, target, alpha)
+        error = np.linalg.norm(target - hand(theta))
+        if error < 0.001:
+            break
+    if error < 0.001:
+        print(f"alpha = {alpha}: reached the target in {k} steps")
+    else:
+        print(f"alpha = {alpha}: after {k} steps, still {error * 100:.1f} cm away")
+```
+
+At 0.05 it creeps and runs out of steps 3 mm short. At 1.0 it gets there in 11 steps. At 2.0 every step overshoots, and the hand bounces around about a third of a metre from the target for ever. You can see the same in the visual's step-size slider.
+
+<Quiz
+  question="α = 1.0 worked well here. Why not always use it?"
+  options={["It's too slow", "The best step size depends on the pose: a step that's fine here can overshoot when the arm is stretched out", "Larger steps always work better", "Because α must be less than 1 by definition"]}
+  answer={1}
+  feedback={["It was the fastest of the four here.", null, "α = 2.0 never settled, so bigger isn't always better.", "Nothing stops α being bigger than 1; it's a number you choose."]}
+  explain="How far the hand moves for a given α depends on the Jacobian, which changes with the pose. A stretched-out arm has long Jacobian columns, so the same α moves it further. Pick α for the worst case and the method is slow everywhere else."
+/>
+
+---
+
+## A *smarter* step
+
+The transpose method knows which way to go, but not how far. A better question: which change in joint angles would put the hand exactly on the target, if the arm moved the way its Jacobian says? That means solving
+
+$$
+J\, \Delta\theta = e
+$$
+
+for Δθ. A three-joint arm in a plane has more unknowns than equations, so there are many answers. The **pseudo-inverse**, written $J^{+}$, picks the one with the smallest joint moves: $\Delta\theta = J^{+} e$. Far from singularities it's fast, often a handful of steps.
+
+Near a singularity it's a disaster. You saw why in the last lesson: when the arm is almost straight, tiny hand moves need enormous joint moves, and the pseudo-inverse asks for them. **Damped least squares** fixes that by adding a penalty on big joint moves, set by a **damping** number λ (lambda):
+
+$$
+\Delta\theta = J^\mathsf{T} \left(J J^\mathsf{T} + \lambda^2 I\right)^{-1} e
+$$
+
+In words: like the pseudo-inverse, but it won't take a huge step to win a tiny bit of distance. Far from singularities λ hardly matters. Near one, it caps the step.
+
+<IterativeIK method="pinv" start="straight" tx={0.9} ty={0.3} />
+
+The arm starts almost straight. With Pseudo-inverse selected, press Step once and look at the biggest joint turn: about 1,300°, more than three and a half turns in one step. It still reaches the target, but no real arm should be told to do that. Switch to Damped and press Run.
+
+```python run title="Three methods from a nearly straight arm"
+start = np.radians([10.0, 2.0, 2.0])     # nearly straight
+target = np.array([0.9, 0.3])
+
+methods = [("transpose", lambda th: transpose_step(th, target, 0.3)),
+           ("pseudo-inverse", lambda th: pinv_step(th, target)),
+           ("damped, lam = 0.5", lambda th: dls_step(th, target, 0.5))]
+for name, step in methods:
+    theta, biggest = start.copy(), 0.0
+    for k in range(1, 301):
+        new = step(theta)
+        biggest = max(biggest, np.abs(new - theta).max())
+        theta = new
+        if np.linalg.norm(target - hand(theta)) < 0.001:
+            break
+    print(f"{name:18s} {k:3d} steps   biggest turn in one step: {np.degrees(biggest):7.1f} deg")
+```
+
+Damped least squares takes 10 steps with no turn bigger than about 25°. The pseudo-inverse is quicker, but spins the joints. The transpose method is gentle, and slow. You'll write `dls_step` yourself in the project.
+
+<DeepDive title="Where damped least squares comes from">
+Instead of demanding $J\Delta\theta = e$ exactly, minimise a trade-off between missing the target and moving the joints:
+
+$$
+\lVert J\Delta\theta - e\rVert^2 + \lambda^2 \lVert\Delta\theta\rVert^2
+$$
+
+Setting the gradient to zero gives $\Delta\theta = (J^\mathsf{T}J + \lambda^2 I)^{-1} J^\mathsf{T} e$, which equals $J^\mathsf{T}(JJ^\mathsf{T} + \lambda^2 I)^{-1} e$. The second form only inverts a 2×2 matrix, however many joints there are.
+
+The SVD shows what damping does. If J has singular values $\sigma_i$, the pseudo-inverse scales each direction by $1/\sigma_i$, which explodes as $\sigma_i \to 0$. Damped least squares scales it by $\sigma_i / (\sigma_i^2 + \lambda^2)$, which is close to $1/\sigma_i$ for large $\sigma_i$ and goes smoothly to zero for small ones. Too little damping and it jitters near singularities; too much and it crawls. The method was introduced for robot arms by Wampler, and by Nakamura and Hanafusa, both in 1986. Samuel Buss's notes "Introduction to inverse kinematics with Jacobian transpose, pseudoinverse and damped least squares methods" compare all three.
+</DeepDive>
+
+---
+
+## Out of *reach*
+
+Real targets are sometimes out of reach: a cup at the far end of the table, a sensor reading that's slightly off. A good solver should get as close as it can and stop, not flail.
+
+<IterativeIK method="pinv" tx={-1.6} ty={1.3} />
+
+This target is 2.06 m from the base, 0.26 m beyond the arm's reach. Run each method:
+
+- **Pseudo-inverse** never settles. The arm whips around for all 300 steps, sometimes turning a joint more than three full turns in one step.
+- **Damped** stretches the arm straight towards the target and stops after 25 steps, 0.26 m short: the closest any pose can get.
+- **Transpose** ends in the same place, but takes 171 steps.
+
+Try Damped with λ = 0.1 as well: with too little damping, it jitters instead of settling.
+
+<Quiz
+  question="The target is out of reach. Which result do you want from an IK solver?"
+  options={["The hand gets as close as it can and the solver reports that it missed", "The joints keep moving until the time runs out", "The solver returns the angles from its last step, whatever they are"]}
+  answer={0}
+  feedback={[null, "Flailing joints are dangerous on a real arm and the final pose is random.", "The last step of a flailing solver could be anywhere. You'd want to know it failed."]}
+  explain="A robot needs to know the target was missed, and the closest pose is the safest thing to do meanwhile. Damped least squares gives you that pose, and checking the final error tells you it missed."
+/>
+
+<DeepDive title="Cyclic coordinate descent (CCD)">
+A popular alternative in games and animation needs no Jacobian at all. **Cyclic coordinate descent** (described by Wang and Chen in 1991) moves one joint at a time, starting from the one nearest the hand: turn it so that the line from that joint to the hand points straight at the target. Then do the next joint in, and so on to the base. One sweep over all the joints is one step.
+
+<IterativeIK method="ccd" methods="transpose,dls,ccd" />
+
+Each joint's turn is an `atan2`, so a step is cheap and never blows up. Here it reaches the target in 9 steps. The downside: it tends to curl the last joints first, which can look unnatural, and with joint limits it can get stuck in curled-up poses.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Iterative IK** loops: measure the error, use the Jacobian to choose a small joint change, repeat until close.
+- **Jacobian transpose**: $\Delta\theta = \alpha J^\mathsf{T} e$. Gradient descent: safe, but slow, and α is hard to choose.
+- **Pseudo-inverse**: $\Delta\theta = J^{+} e$. Fast, but explodes near singularities and with unreachable targets.
+- **Damped least squares**: $\Delta\theta = J^\mathsf{T}(JJ^\mathsf{T} + \lambda^2 I)^{-1} e$. Nearly as fast, and calm near singularities. It's the usual choice.
+- For unreachable targets, a good solver stops as close as it can, and reports the miss.
+
+</Recap>
+
+Next: the project. You'll build a damped-least-squares solver from scratch and make a three-link arm draw a star.
