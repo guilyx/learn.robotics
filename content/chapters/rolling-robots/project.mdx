@@ -1,0 +1,381 @@
+## Project: Park a *car*
+
+<Brief
+  goal="Simulate a car-like robot with the bicycle model and script a parallel-parking manoeuvre that ends inside the space without touching anything."
+  time="30 min"
+  skills={["The bicycle model", "Minimum turning radius", "Corners in the world frame", "Collision checking"]}
+>
+
+A self-parking car pulls up alongside the car in front of a free space. The space is 7 m long and the car is 4.4 m long. Its plan is the classic one: reverse on full right lock, then on full left lock, and stop when it's straight. You'll build the simulation, a collision checker, and then work out when to switch the steering so the car ends up neatly in the space.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Here's the street, if you'd like to try it by hand first:
+
+<CarDriver initialMode="park" lockMode />
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+# The car (metres). Its pose (x, y, theta) is the middle of the rear axle.
+L = 2.6                        # wheelbase: rear axle to front axle
+WIDTH = 1.8
+REAR = 0.8                     # rear bumper sticks out this far behind the rear axle
+FRONT = 1.0                    # front bumper sticks out this far ahead of the front axle
+DELTA_MAX = math.radians(35)   # full lock
+DT = 0.01                      # simulation time step (s)
+
+# The street. The kerb is the line y = 0; boxes are (x0, y0, x1, y1).
+CAR_A = (2.0, 0.2, 6.4, 2.0)    # parked behind the space
+CAR_B = (13.4, 0.2, 17.8, 2.0)  # parked in front of it
+SPACE = (6.4, 0.0, 13.4, 2.2)   # the space, from the kerb out
+START = (13.25, 3.5, 0.0)       # alongside CAR_B, facing along the kerb (+x)
+TARGET_Y = 1.1                  # the middle of the space, across the kerb
+
+def box_corners(box):
+    """The four corners of an axis-aligned box, as a (4, 2) array."""
+    x0, y0, x1, y1 = box
+    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=float)
+
+def polygons_overlap(P, Q):
+    """True if two convex polygons (arrays of corners, in order) overlap.
+    Separating-axis test: they're apart if some edge direction separates them."""
+    for poly in (P, Q):
+        for i in range(len(poly)):
+            edge = poly[(i + 1) % len(poly)] - poly[i]
+            axis = np.array([-edge[1], edge[0]])
+            p, q = P @ axis, Q @ axis
+            if p.max() < q.min() or q.max() < p.min():
+                return False
+    return True
+
+def _outline(pose):
+    x, y, th = pose
+    body = np.array([[-REAR, -WIDTH / 2], [L + FRONT, -WIDTH / 2], [L + FRONT, WIDTH / 2], [-REAR, WIDTH / 2]])
+    c, s = math.cos(th), math.sin(th)
+    return body @ np.array([[c, s], [-s, c]]) + [x, y]
+
+def draw_street(ax=None):
+    ax = ax or plt.gca()
+    ax.fill_between([0, 20], -1, 0, color="0.85")
+    ax.plot([0, 20], [0, 0], color="0.3", linewidth=2)
+    for box in (CAR_A, CAR_B):
+        ax.add_patch(plt.Polygon(box_corners(box), closed=True, fill=False, hatch="///", edgecolor="0.4"))
+    ax.add_patch(plt.Polygon(box_corners(SPACE), closed=True, fill=False, linestyle="--", linewidth=1.5))
+    ax.set_xlim(0, 20)
+    ax.set_ylim(-1, 6)
+    ax.set_aspect("equal")
+    return ax
+
+def draw_car(pose, ax=None, **style):
+    ax = ax or plt.gca()
+    ax.add_patch(plt.Polygon(_outline(pose), closed=True, fill=False, **style))
+```
+
+---
+
+<Milestone n={1} title="One step of the bicycle model" />
+
+The car is a bicycle model, as in "Steering like a car": the middle of the rear axle moves along the heading, and the heading turns at $v\tan\delta / L$.
+
+```python exercise title="bicycle_step(x, y, theta, v, delta, L, dt)" hint="Return (x + v*cos(theta)*dt, y + v*sin(theta)*dt, theta + v*tan(delta)/L*dt), using the old theta for x and y."
+import math
+
+def bicycle_step(x, y, theta, v, delta, L, dt):
+    # return the new (x, y, theta)
+    ...
+```
+
+```python tests
+import math
+nx, ny, nt = bicycle_step(0, 0, 0, 2.0, 0.0, 2.6, 0.5)
+assert abs(nx - 1.0) < 1e-9 and abs(ny) < 1e-9 and nt == 0, "wheels straight: 2 m/s for 0.5 s should move 1 m along x"
+nx, ny, nt = bicycle_step(0, 0, 0, 1.0, math.atan(0.5), 2.0, 0.1)
+assert abs(nt - 0.025) < 1e-9, "theta should grow by v * tan(delta) / L * dt = 0.025 here"
+assert abs(ny) < 1e-9, "x and y should use the OLD heading"
+nx, ny, nt = bicycle_step(5, 2, math.pi / 2, -1.0, 0.0, 2.6, 0.5)
+assert abs(nx - 5) < 1e-9 and abs(ny - 1.5) < 1e-9, "reversing while facing +y should move you down in y"
+```
+
+```python solution
+import math
+
+def bicycle_step(x, y, theta, v, delta, L, dt):
+    return (x + v * math.cos(theta) * dt,
+            y + v * math.sin(theta) * dt,
+            theta + v * math.tan(delta) / L * dt)
+```
+
+---
+
+<Milestone n={2} title="How tight can it turn?" />
+
+Before planning anything, check what the car can do. At a fixed steering angle it drives a circle of radius $L / \tan\delta$. Straight wheels mean an infinite radius.
+
+```python exercise title="turning_radius(L, delta)" hint="If delta == 0, return math.inf. Otherwise return L / math.tan(abs(delta))."
+import math
+
+def turning_radius(L, delta):
+    # radius of the rear axle's circle, in metres (always positive)
+    ...
+```
+
+```python tests
+import math
+assert abs(turning_radius(2.6, math.radians(35)) - 3.713) < 0.001, "L = 2.6 m at 35° should give about 3.713 m"
+assert abs(turning_radius(0.5, math.radians(30)) - 0.866) < 0.001, "L = 0.5 m at 30° should give about 0.866 m"
+assert turning_radius(2.6, 0) == math.inf, "straight wheels: the radius is infinite (math.inf)"
+assert abs(turning_radius(2.6, -math.radians(35)) - 3.713) < 0.001, "steering right gives the same radius: return a positive number"
+```
+
+```python solution
+import math
+
+def turning_radius(L, delta):
+    if delta == 0:
+        return math.inf
+    return L / math.tan(abs(delta))
+```
+
+```python run title="Is the space long enough?"
+R_MIN = turning_radius(L, DELTA_MAX)
+shift = START[1] - TARGET_Y
+phi = math.acos(1 - shift / (2 * R_MIN))
+print(f"minimum turning radius: {R_MIN:.2f} m")
+print(f"to move {shift:.1f} m towards the kerb, each arc turns {math.degrees(phi):.1f} degrees")
+print(f"the S-bend covers {2 * R_MIN * math.sin(phi):.2f} m along the kerb")
+print(f"the space is {SPACE[2] - SPACE[0]:.1f} m long and the car is {REAR + L + FRONT:.1f} m long")
+```
+
+The S-bend is shorter than the space, so a two-move park is possible, but it's tight: the car's front swings out and in as it goes. You'll need a collision check.
+
+---
+
+<Milestone n={3} title="Follow a plan" />
+
+A **plan** is a list of moves. Each move is `(v, delta, duration)`: drive at speed `v` with steering `delta` for `duration` seconds. Simulate it with your `bicycle_step`, one `dt` at a time, and return every pose.
+
+```python exercise title="drive(start, plan, dt=DT)" hint="Start with x, y, theta = start and poses = [start]. For each (v, delta, duration) in plan, repeat round(duration / dt) times: x, y, theta = bicycle_step(x, y, theta, v, delta, L, dt) and append (x, y, theta). Return np.array(poses)."
+import numpy as np
+
+def drive(start, plan, dt=DT):
+    # return an array of poses, shape (number of steps + 1, 3), starting with `start`
+    ...
+```
+
+```python tests
+import numpy as np, math
+p = drive((0, 0, 0), [(1.0, 0.0, 2.0)])
+assert p.shape == (201, 3), f"2 s at dt = 0.01 is 200 steps, so 201 poses including the start. Got {np.shape(p)}"
+assert np.allclose(p[0], [0, 0, 0]), "the first pose should be the start"
+assert abs(p[-1][0] - 2.0) < 1e-9, "1 m/s for 2 s with straight wheels should end at x = 2"
+p = drive((0, 0, 0), [(1.0, 0.0, 1.0), (-1.0, 0.0, 1.0)])
+assert len(p) == 201 and abs(p[-1][0]) < 1e-9, "forward 1 s then back 1 s should end where it started"
+p = drive((0, 0, 0), [(1.0, DELTA_MAX, 1.0)])
+assert abs(p[-1][2] - math.tan(DELTA_MAX) / L) < 1e-6, "1 s at 1 m/s on full lock should turn the heading by tan(DELTA_MAX) / L"
+```
+
+```python solution
+import numpy as np
+
+def drive(start, plan, dt=DT):
+    x, y, theta = start
+    poses = [tuple(start)]
+    for v, delta, duration in plan:
+        for _ in range(round(duration / dt)):
+            x, y, theta = bicycle_step(x, y, theta, v, delta, L, dt)
+            poses.append((x, y, theta))
+    return np.array(poses)
+```
+
+Try a first guess: two seconds on full right lock, two on full left lock, reversing at 1 m/s.
+
+```python run title="A first guess"
+guess = [(-1.0, -DELTA_MAX, 2.0), (-1.0, DELTA_MAX, 2.0)]
+poses = drive(START, guess)
+x, y, theta = poses[-1]
+print(f"ends at x = {x:.2f} m, y = {y:.2f} m, {abs(math.degrees(theta)):.1f} degrees off straight")
+
+draw_street()
+plt.plot(poses[:, 0], poses[:, 1], label="rear axle")
+for p in poses[::100]:
+    draw_car(p, linewidth=1)
+draw_car(poses[-1], linewidth=2)
+plt.legend()
+plt.title("First guess: 2 s each way")
+plt.show()
+```
+
+It ends straight, but 2.45 m from the kerb: still half out in the road. And look closely at the car's front corner near the parked car in front.
+
+---
+
+<Milestone n={4} title="Where are the corners?" />
+
+To check for collisions, you need the car's four corners in the world. In the car's own frame they're easy: the rear bumper is `REAR` behind the axle, the front bumper `L + FRONT` ahead, and the sides `WIDTH / 2` either way. Rotate them by the heading and shift them by the position, exactly as in "Frames & transforms".
+
+```python exercise title="car_corners(x, y, theta)" hint="body = np.array([[-REAR, -WIDTH/2], [L + FRONT, -WIDTH/2], [L + FRONT, WIDTH/2], [-REAR, WIDTH/2]]). With c, s = cos(theta), sin(theta), each world corner is (x + c*bx - s*by, y + s*bx + c*by). In numpy: body @ np.array([[c, s], [-s, c]]) + [x, y]."
+import numpy as np
+
+def car_corners(x, y, theta):
+    # return a (4, 2) array: rear-right, front-right, front-left, rear-left, in the world frame
+    ...
+```
+
+```python tests
+import numpy as np, math
+c = car_corners(0, 0, 0)
+assert np.shape(c) == (4, 2), "return four corners, each (x, y)"
+assert np.allclose(c, [[-0.8, -0.9], [3.6, -0.9], [3.6, 0.9], [-0.8, 0.9]]), f"facing +x at the origin the corners should be at x = -0.8 and 3.6, y = ±0.9. Got {np.round(c, 2).tolist()}"
+c = car_corners(0, 0, math.pi / 2)
+assert np.allclose(c[1], [0.9, 3.6]), "facing +y, the front-right corner should be at (0.9, 3.6)"
+c = car_corners(10, 5, 0)
+assert np.allclose(c[0], [9.2, 4.1]), "remember to shift by the car's position"
+```
+
+```python solution
+import numpy as np
+
+def car_corners(x, y, theta):
+    body = np.array([[-REAR, -WIDTH / 2], [L + FRONT, -WIDTH / 2],
+                     [L + FRONT, WIDTH / 2], [-REAR, WIDTH / 2]])
+    c, s = np.cos(theta), np.sin(theta)
+    return body @ np.array([[c, s], [-s, c]]) + [x, y]
+```
+
+---
+
+<Milestone n={5} title="Does it hit anything?" />
+
+The car collides if its rectangle overlaps either parked car, or if any corner crosses the kerb (y below 0). The setup gives you `polygons_overlap(P, Q)` for two rectangles, and `box_corners(box)` turns a parked car's box into corners.
+
+```python exercise title="collides(pose)" hint="corners = car_corners(*pose). Return True if corners[:, 1].min() < 0, or polygons_overlap(corners, box_corners(CAR_A)), or polygons_overlap(corners, box_corners(CAR_B)). Otherwise False."
+def collides(pose):
+    # True if the car at pose (x, y, theta) touches a parked car or the kerb
+    ...
+```
+
+```python tests
+import math
+assert not collides(START), "at the start, alongside the car in front, nothing is touching"
+assert collides((3.0, 1.1, 0.0)), "a car parked on top of CAR_A should collide"
+assert collides((12.0, 1.1, 0.0)), "with its rear axle at x = 12 the front bumper reaches x = 15.6, inside CAR_B: that's a collision"
+assert not collides((7.8, 1.1, 0.0)), "parked in the middle of the space should not collide"
+assert collides((8.0, 0.5, 0.0)), "y = 0.5 puts the car's right side 0.4 m past the kerb: that's a collision"
+assert collides((10.0, 2.6, -math.radians(40))), "pointing 40° down towards the kerb from here, the front-right corner crosses it"
+```
+
+```python solution
+def collides(pose):
+    corners = car_corners(*pose)
+    if corners[:, 1].min() < 0:
+        return True
+    return polygons_overlap(corners, box_corners(CAR_A)) or polygons_overlap(corners, box_corners(CAR_B))
+```
+
+```python run title="Check the first guess"
+hits = [i for i, p in enumerate(poses) if collides(p)]
+if hits:
+    print(f"the first guess hits something {hits[0] * DT:.2f} s into the manoeuvre")
+else:
+    print("no collisions")
+```
+
+The first guess clips the parked car in front, 3.55 s in. During the second arc the front of the car swings towards the kerb, and with too short a first arc it hasn't got far enough back to clear that car's rear corner.
+
+---
+
+<Milestone n={6} title="When to switch" />
+
+The plan has one number to tune: how long to reverse on each lock. Both arcs must be the same length, or the car ends up at an angle. Try a few:
+
+```python run title="Trial and error"
+for T in [2.0, 2.5, 3.0, 3.5]:
+    p = drive(START, [(-1.0, -DELTA_MAX, T), (-1.0, DELTA_MAX, T)])
+    hit = next((i for i, q in enumerate(p) if collides(q)), None)
+    c = car_corners(*p[-1])
+    inside = c[:, 0].min() >= SPACE[0] and c[:, 0].max() <= SPACE[2] and c[:, 1].max() <= SPACE[3]
+    result = f"hits something at {hit * DT:.2f} s" if hit is not None else ("parked" if inside else "sticks out of the space")
+    print(f"T = {T} s: ends {p[-1][1]:.2f} m from the kerb, {result}")
+```
+
+Somewhere around 3 s works. You can do better than guessing. From "Steering like a car", an S of two arcs at radius $R$, each turning through φ, moves the car sideways by $2R(1 - \cos\varphi)$. Solve that for φ, and the time on each arc is the arc length $R\varphi$ divided by the speed.
+
+```python exercise title="switch_time(shift, R, speed)" hint="phi = math.acos(1 - shift / (2 * R)); return R * phi / abs(speed)."
+import math
+
+def switch_time(shift, R, speed):
+    # seconds on each arc to move `shift` metres sideways with two arcs of radius R
+    ...
+```
+
+```python tests
+import math
+assert abs(switch_time(2.0, 3.713, 1.0) - 2.790) < 0.002, "shifting 2 m with R = 3.713 m at 1 m/s takes about 2.79 s per arc"
+assert abs(switch_time(2.0, 3.713, -2.0) - 1.395) < 0.002, "twice the speed, half the time (and use abs(speed): reversing is still forwards in time)"
+T = switch_time(START[1] - TARGET_Y, turning_radius(L, DELTA_MAX), 1.0)
+assert abs(T - 3.072) < 0.005, f"for this car and street, each arc should take about 3.07 s, got {T:.3f}"
+_p = drive(START, [(-1.0, -DELTA_MAX, T), (-1.0, DELTA_MAX, T)])
+_hit = next((i for i, q in enumerate(_p) if collides(q)), None)
+assert _hit is None, f"the manoeuvre should never touch anything, but it hits something at {_hit * DT:.2f} s"
+assert abs(math.degrees(_p[-1][2])) < 3, f"the car should end within 3° of straight, but it's at {math.degrees(_p[-1][2]):.1f}°"
+_c = car_corners(*_p[-1])
+assert _c[:, 0].min() >= SPACE[0] and _c[:, 0].max() <= SPACE[2], "the car should end between the two parked cars"
+assert _c[:, 1].min() >= 0 and _c[:, 1].max() <= SPACE[3], "the car should end fully inside the space, between the kerb and the road"
+```
+
+```python solution
+import math
+
+def switch_time(shift, R, speed):
+    phi = math.acos(1 - shift / (2 * R))
+    return R * phi / abs(speed)
+```
+
+```python run autorun title="Parked"
+T = switch_time(START[1] - TARGET_Y, turning_radius(L, DELTA_MAX), 1.0)
+plan = [(-1.0, -DELTA_MAX, T), (-1.0, DELTA_MAX, T)]
+poses = drive(START, plan)
+x, y, theta = poses[-1]
+c = car_corners(x, y, theta)
+print(f"switch the steering after {T:.2f} s")
+print(f"ends at x = {x:.2f} m, {y:.2f} m from the kerb, {abs(math.degrees(theta)):.1f} degrees off straight")
+print(f"gaps: {c[:, 0].min() - CAR_A[2]:.2f} m behind, {CAR_B[0] - c[:, 0].max():.2f} m in front, {c[:, 1].min():.2f} m to the kerb")
+
+draw_street()
+plt.plot(poses[:, 0], poses[:, 1], label="rear axle")
+for p in poses[::60]:
+    draw_car(p, linewidth=0.8)
+draw_car(poses[-1], linewidth=2.2)
+plt.legend()
+plt.title("A two-move parallel park")
+plt.show()
+```
+
+---
+
+## You built a *self-parking* car
+
+You simulated a car with the bicycle model, worked out what its steering allows, and checked every pose of a manoeuvre against the world. Then you used the geometry of an S-bend to compute the one number that makes the manoeuvre work, instead of guessing.
+
+<Recap>
+
+- `bicycle_step` and `drive` turn a plan of `(v, delta, duration)` moves into a path.
+- `turning_radius` says how tight the car can turn: $R_{\min} = L / \tan\delta_{\max}$.
+- `car_corners` puts the car's rectangle in the world frame; `collides` tests it against the parked cars and the kerb at every step.
+- Two equal arcs on opposite locks shift the car sideways by $2R(1 - \cos\varphi)$. Solving for φ gives the switch point.
+
+</Recap>
+
+<Stretch>
+
+- Shorten the space: move `CAR_A` 1 m closer. Two arcs from this start no longer fit. Add a third move (a short drive forwards on full right lock at the end) and tune it.
+- Find the shortest space this car can park in with two arcs. Search over the start position along the kerb, too.
+- Make the plan follow a smooth path instead: compute the S-bend as a list of points and follow it with pure pursuit from "Autonomous navigation".
+- Real cars can't change steering instantly. Limit the steering rate to 30° per second and see how much the final pose moves.
+
+</Stretch>
+
+Next chapter: robots that don't roll at all. Arms that move smoothly, carry loads and pick things up.

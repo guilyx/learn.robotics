@@ -1,0 +1,192 @@
+## Wheels decide the *moves*
+
+Push a shopping trolley sideways and it goes. Push a car sideways and it doesn't budge. Both have four wheels. The difference is what kind of wheels.
+
+Most wheels you know are **fixed wheels** (also called standard wheels): a wheel on an axle that can't turn. A fixed wheel rolls forwards and backwards easily, but its tyre grips the floor if you push it sideways. Robots rely on that grip: it's what lets the wheel push the robot along. The rule "a wheel rolls along its length and never slides sideways" is called the **no-slip condition**.
+
+In "Forward kinematics" you met the **differential drive**: two fixed wheels on one axle, each with its own motor. Most robots that use it add a **castor**, a wheel on a swivel that sits a little behind its pivot. Push the robot any way and the castor swings round and trails behind, like the wheels on an office chair. It carries weight but doesn't drive or steer.
+
+<Analogy title="An ice skate">
+A skate blade glides along its length with almost no effort, and grips hard if you try to slide it sideways. That's how you push off and turn. A fixed wheel works the same way: easy one way, locked the other.
+</Analogy>
+
+---
+
+## Rollers on the *rim*
+
+Engineers have found ways around the no-slip condition.
+
+- An **omni wheel** has small free-spinning rollers around its rim, with their axles along the rim. Driven by its motor, it pushes forwards and backwards like a normal wheel. Pushed sideways, the rollers spin and it slides freely.
+- A **mecanum wheel** has its rollers at 45°. It can only push along a diagonal, but four of them working together can drive a robot in any direction. You'll work out how in "Moving sideways".
+
+Some robots skip steering altogether:
+
+- A **skid-steer** robot has four (or six) fixed wheels and no steering. It drives the left and right sides at different speeds, like a differential drive, and the wheels have to skid sideways as it turns.
+- **Tracks** (as on a tank or a digger) are a skid steer whose wheels are joined into two belts. They turn the same way: by skidding.
+
+<Quiz
+  question="A robot's wheel isn't being driven. Which kind of wheel lets you slide the robot sideways, across the wheel's direction of rolling, without anything skidding?"
+  options={["A fixed wheel", "An omni wheel", "A tank track"]}
+  answer={1}
+  feedback={["Its tyre grips. Sliding it sideways means scraping rubber across the floor.", null, "A track is a long row of contact points that all grip sideways, like fixed wheels."]}
+  explain="The rollers around an omni wheel's rim spin freely, so the wheel slides sideways while still being able to push forwards and backwards."
+/>
+
+---
+
+## Push it and *see*
+
+Here are six bases. Tap an arrow to push the robot that way, and see whether its wheels let it. The yellow arrows show how each wheel would roll; crimson means a wheel would have to slide sideways.
+
+<BasePusher />
+
+Try forward and left on each one. Then try spinning.
+
+- The **diff drive** goes forwards, backwards and spins on the spot. Every sideways or diagonal push would need its wheels to slide.
+- The **car** only goes forwards and backwards. It can turn while it drives, but it can't spin on the spot or step sideways.
+- **Skid steer** and **tracks** go forwards and backwards, and they can spin, but only by scraping their wheels sideways.
+- **Omni** and **mecanum** bases go every way, and spin, with nothing skidding: the rollers take the sideways part.
+
+<Quiz
+  question="A diff-drive robot needs to end up 1 m to its left, facing the same way it does now. What's the least it can do?"
+  options={["Drive 1 m sideways", "Turn 90° left, drive 1 m, turn 90° right", "Drive forwards in a gentle curve to the left"]}
+  answer={1}
+  feedback={["Its fixed wheels can't roll sideways. That's the move the visual blocked.", null, "A curve to the left also moves it forwards, and it ends up facing a different way."]}
+  explain="It can only roll along its heading or spin. So it turns to face the new spot, drives there, and turns back: three moves for something a mecanum base does in one."
+/>
+
+---
+
+## Holonomic or *not*
+
+A robot that can move in any direction at any moment, and turn at the same time, is called **holonomic**. Omni and mecanum bases are holonomic.
+
+A robot that can't is **non-holonomic**. Diff drives, cars, skid steers and tracked robots all are. That doesn't mean there are places they can't reach. A car can get into any parking spot. It can't get there by sliding sideways, so it needs a sequence of moves: forwards, back, forwards again.
+
+<KeyIdea>
+A non-holonomic robot can still reach any pose, but not always by the *direct* route.
+</KeyIdea>
+
+For a fixed-wheel robot, the no-slip condition says the robot's velocity must point along its heading. Its sideways speed, measured in its own frame, has to be zero:
+
+$$
+v_{\text{side}} = -\dot x \sin\theta + \dot y \cos\theta = 0
+$$
+
+That's the robot's world velocity $(\dot x, \dot y)$ turned into the robot's frame (as in "Frames & transforms"), keeping only the part pointing to its left.
+
+```python run title="Which pushes does a diff drive allow?"
+import math
+
+theta = math.radians(90)   # the robot faces +y (up)
+pushes = {"up": (0, 1), "right": (1, 0), "up-right": (0.7, 0.7), "down": (0, -1)}
+
+for name, (vx, vy) in pushes.items():
+    side = -vx * math.sin(theta) + vy * math.cos(theta)
+    if abs(side) < 1e-9:
+        side = 0.0          # tidy up rounding errors like -0.0000000000000001
+    verdict = "allowed" if side == 0 else "needs sliding"
+    print(f"{name:9s} sideways speed {side:+.2f} m/s -> {verdict}")
+```
+
+```python exercise title="sideways_speed(theta, vx, vy)" hint="Return -vx * math.sin(theta) + vy * math.cos(theta). Positive means moving to the robot's left."
+import math
+
+def sideways_speed(theta, vx, vy):
+    # how fast a robot facing theta (radians) moves to its own left,
+    # when its world velocity is (vx, vy)
+    ...
+```
+
+```python tests
+import math
+assert abs(sideways_speed(0, 1, 0)) < 1e-9, "facing +x and moving along +x: no sideways motion"
+assert abs(sideways_speed(0, 0, 1) - 1) < 1e-9, "facing +x, moving along +y is straight to the robot's left: +1"
+assert abs(sideways_speed(math.pi / 2, 1, 0) + 1) < 1e-9, "facing +y, moving along +x is to the robot's right: -1"
+assert abs(sideways_speed(math.pi / 4, 1, 1)) < 1e-9, "facing 45° and moving at 45° is straight ahead: 0"
+```
+
+```python solution
+import math
+
+def sideways_speed(theta, vx, vy):
+    return -vx * math.sin(theta) + vy * math.cos(theta)
+```
+
+<DeepDive title="What 'holonomic' really means">
+The no-slip condition is a constraint on velocities, $-\dot x \sin\theta + \dot y \cos\theta = 0$. A constraint like this is called **non-holonomic** when it can't be integrated into a constraint on the pose itself. This one can't: it limits which way you can move *now*, but not which poses $(x, y, \theta)$ you can eventually reach. A diff drive has three degrees of freedom in its pose but only two in its velocity ($v$ and $\omega$).
+
+Campion, Bastin and d'Andréa-Novel (1996) classified wheeled robots by their **degree of mobility** $\delta_m$ (velocity directions available without steering) and **degree of steerability** $\delta_s$ (independently steered wheels). An omni base is (3, 0), a diff drive (2, 0), a car (1, 1). Only $\delta_m = 3$ is fully holonomic.
+
+Strictly, "holonomic" describes the constraints, not the robot. Robotics people use it loosely to mean "omnidirectional", and so does this course. Why a robot with only two velocity directions can still reach every pose is a question about Lie brackets: "Steering like a car" shows the idea.
+</DeepDive>
+
+---
+
+## Skidding to *turn*
+
+A skid steer turns by driving one side faster than the other, like a diff drive. But its wheels aren't on one axle. The front and rear wheels sit ahead of and behind the turning centre, so as the robot turns they're dragged sideways across the floor.
+
+<SkidSlip />
+
+Turn on the spot at 1 rad/s. The wheels slide sideways at 0.2 m/s each, and the robot loses about 55 W to scraping. That's power the motors spend on heat and worn rubber, not on moving. Tracks are no better: their contact is spread out, but the ends still scrape, about 45 W here. A diff drive spinning on the spot loses none, because both its wheels sit on the axle through the turning centre.
+
+<UnderTheHood title="Where the scraping comes from">
+A point on the robot at $(x_i, y_i)$ in the robot's frame moves at
+
+$$
+\mathbf v_i = (v - \omega y_i,\; \omega x_i)
+$$
+
+when the robot drives forwards at $v$ and turns at $\omega$. A fixed wheel can only roll along $x$, so the sideways part $\omega x_i$ has to slide. Friction pushes back with a force of about $\mu N_i$ (the tyre's friction coefficient times the weight on that wheel), so the power lost is $\sum_i \mu N_i |\omega x_i|$. For the 40 kg robot above, with $\mu = 0.7$ and wheels 0.2 m ahead of and behind the middle:
+
+$$
+P = 4 \times 0.7 \times \frac{40 \times 9.81}{4} \times 0.2 \times 1 \approx 55 \text{ W}
+$$
+
+Skidding has a second cost: the wheel encoders no longer measure how the robot moved, so odometry from a skid steer is poor when it turns.
+</UnderTheHood>
+
+<Quiz
+  question="You make a skid-steer robot longer, moving its front and rear wheels further from the middle. What happens to the scraping when it spins on the spot?"
+  options={["It gets worse", "It gets better", "It doesn't change"]}
+  answer={0}
+  feedback={[null, "The sideways slide is ω times the wheel's distance from the middle. Further away means faster sliding.", "Try it with the formula: the slide speed is ω × x, and x got bigger."]}
+  explain="Each wheel slides sideways at ω times its distance ahead of or behind the middle. Long skid steers and long tracks are the hardest to turn."
+/>
+
+---
+
+## Choosing *wheels*
+
+There's no best base, only the best one for a job.
+
+| Base | Moves directly | Good at | Watch out for |
+| --- | --- | --- | --- |
+| Diff drive + castor | forwards, backwards, spin | cheap, simple, spins on the spot, good odometry | no sideways moves; small castors stick on bumps |
+| Car (steered wheels) | forwards, backwards, while turning | stable and efficient at speed, nothing skids | wide turning circle; parking takes several moves |
+| Skid steer, tracks | forwards, backwards, spin (by skidding) | rugged, grips mud, sand and rubble | wastes energy turning; poor odometry; scuffs floors |
+| Omni, mecanum | any direction, and spin | tight spaces, lining up sideways | needs smooth floors; rollers slip and wear; less pushing force |
+
+<Quiz
+  question="A robot moves heavy carts in a factory with smooth floors and narrow aisles, and has to line up exactly beside each shelf. Which base fits best?"
+  options={["Tracks", "A car-like base", "Mecanum wheels", "A diff drive with one castor"]}
+  answer={2}
+  feedback={["Tracks would grip, but they'd scrape at every turn and damage a smooth floor. You don't need their grip here.", "Lining up beside a shelf would need parallel-parking manoeuvres in a narrow aisle.", null, "It could work with turn-drive-turn moves, but sliding sideways into place is far quicker in a narrow aisle."]}
+  explain="Smooth floors suit the rollers, and sliding sideways makes lining up in a narrow aisle a single move. Some heavy-load factory robots use mecanum wheels for exactly this."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Fixed wheels** roll along their length and grip sideways (the **no-slip condition**). **Castors** swivel and trail behind.
+- **Omni** wheels have rollers that let them slide sideways; **mecanum** rollers sit at 45°.
+- **Skid steers** and **tracks** turn by scraping their wheels sideways, which costs energy and spoils odometry.
+- A **holonomic** base can move in any direction at any moment. A **non-holonomic** one can still reach any pose, but needs manoeuvres to get there.
+
+</Recap>
+
+Next: the most common non-holonomic robot on Earth, the car, and the simple model that describes how it steers.

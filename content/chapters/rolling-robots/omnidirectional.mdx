@@ -1,0 +1,249 @@
+## Rollers at *45°*
+
+A mecanum wheel is a hub with a ring of rollers around it, each set at 45° to the wheel's axle. At any moment one roller touches the floor, and that roller spins freely on its own axle. So the wheel can't push along the roller's rolling direction. It can only push along the roller's axle, a diagonal.
+
+A mecanum base has four of these wheels, built so that, seen from above, the rollers make an **X**: on every wheel they point roughly towards the middle of the robot. The front-left and rear-right wheels push along one diagonal, the front-right and rear-left along the other.
+
+- Spin all four forwards. Each pushes forwards and a bit sideways, the sideways parts cancel, and the robot drives forwards.
+- Spin the front-left and rear-right backwards and the other two forwards. Now the forward parts cancel and the sideways parts add up: the robot slides to its left.
+
+<Analogy title="Two people pushing a sofa">
+Two people push a sofa from behind, one pushing a little to the left and one a little to the right. The sideways pushes cancel and the sofa goes straight. If one of them pulls instead, the forward parts cancel and the sofa slides sideways. Mecanum wheels do the same with four pushes.
+</Analogy>
+
+<Quiz
+  question="To slide a mecanum robot to its right, which wheels turn forwards?"
+  options={["All four", "Front-left and rear-right", "Front-right and rear-left", "The two on the left side"]}
+  answer={1}
+  feedback={["That drives it straight forwards.", null, "That pattern slides it to the left. Right is the mirror image.", "Left side forwards, right side backwards spins it on the spot, like a diff drive."]}
+  explain="Sliding left turns the front-left and rear-right wheels backwards. Sliding right is the reverse: front-left and rear-right forwards, the other two backwards."
+/>
+
+---
+
+## Mix any *direction*
+
+Ask for a velocity and the four wheel speeds follow. Drag the orange arrow (up is the robot's forward), add some spin with the slider, and watch the robot on the right.
+
+<MecanumBase />
+
+Try the presets. Forward at 0.4 m/s turns all four wheels at 8 rad/s. Sideways flips two of them. The diagonal stops two wheels completely and runs the other two at 12 rad/s. Spin turns the left side backwards and the right side forwards, like a diff drive. Add some spin to a sideways slide and the robot curves while it turns.
+
+---
+
+## The mixing *matrix*
+
+Here is the rule that turns a requested motion into wheel speeds. First the conventions, because mecanum formulas in the wild use several:
+
+- The robot's frame: **x forwards, y to the left**, turning rate **ω counter-clockwise** (as seen from above).
+- Wheel order: front-left (FL), front-right (FR), rear-left (RL), rear-right (RR).
+- A positive wheel speed rolls that wheel forwards. Wheel radius **r**.
+- $l_x$ is half the distance between the front and rear axles; $l_y$ is half the distance between the left and right wheels.
+- Rollers in the X layout from the previous step.
+
+$$
+\begin{bmatrix} \omega_{FL} \\ \omega_{FR} \\ \omega_{RL} \\ \omega_{RR} \end{bmatrix}
+= \frac{1}{r}
+\begin{bmatrix} 1 & -1 & -(l_x + l_y) \\ 1 & 1 & l_x + l_y \\ 1 & 1 & -(l_x + l_y) \\ 1 & -1 & l_x + l_y \end{bmatrix}
+\begin{bmatrix} v_x \\ v_y \\ \omega \end{bmatrix}
+$$
+
+In words: every wheel gets the forward speed. The sideways speed is added to FR and RL and taken from FL and RR. The spin is added on the right side and taken from the left, scaled by how far the wheels are from the middle. This is the **mixing matrix**. The base in the visual has $r = 0.05$ m, $l_x = 0.2$ m and $l_y = 0.15$ m.
+
+```python exercise title="mecanum_wheel_speeds(vx, vy, omega, r=0.05, lx=0.2, ly=0.15)" hint="k = lx + ly. Build M = np.array([[1, -1, -k], [1, 1, k], [1, 1, -k], [1, -1, k]]) / r and return M @ np.array([vx, vy, omega])."
+import numpy as np
+
+def mecanum_wheel_speeds(vx, vy, omega, r=0.05, lx=0.2, ly=0.15):
+    # return np.array([w_FL, w_FR, w_RL, w_RR]) in rad/s
+    ...
+```
+
+```python tests
+import numpy as np
+w = mecanum_wheel_speeds(0.5, 0, 0)
+assert np.shape(w) == (4,), "return four wheel speeds, in the order FL, FR, RL, RR"
+assert np.allclose(w, [10, 10, 10, 10]), f"forwards at 0.5 m/s with r = 0.05 m should turn every wheel at 10 rad/s, got {w}"
+assert np.allclose(mecanum_wheel_speeds(0, 0.5, 0), [-10, 10, 10, -10]), "sliding left: FL and RR backwards, FR and RL forwards"
+assert np.allclose(mecanum_wheel_speeds(0, 0, 1), [-7, 7, -7, 7]), "spinning left at 1 rad/s: left wheels back, right wheels forwards, at (0.2 + 0.15) / 0.05 = 7 rad/s"
+assert np.allclose(mecanum_wheel_speeds(0.1, 0.2, 0.3), mecanum_wheel_speeds(0.1, 0, 0) + mecanum_wheel_speeds(0, 0.2, 0) + mecanum_wheel_speeds(0, 0, 0.3)), "speeds for a combined motion should be the sum of the parts"
+assert np.allclose(mecanum_wheel_speeds(0.5, 0, 0, r=0.1), [5, 5, 5, 5]), "use the r argument"
+```
+
+```python solution
+import numpy as np
+
+def mecanum_wheel_speeds(vx, vy, omega, r=0.05, lx=0.2, ly=0.15):
+    k = lx + ly
+    M = np.array([[1, -1, -k],
+                  [1,  1,  k],
+                  [1,  1, -k],
+                  [1, -1,  k]]) / r
+    return M @ np.array([vx, vy, omega])
+```
+
+<UnderTheHood title="Where the matrix comes from">
+A point on the robot at $(x_i, y_i)$ moves at $(v_x - \omega y_i,\; v_y + \omega x_i)$. A mecanum wheel there can only drive along its floor roller's axle, the unit vector $\tfrac{1}{\sqrt 2}(1, s_i)$, with $s_i = -1$ for FL and RR and $+1$ for FR and RL. Along that line the wheel's rim speed $r\omega_i$, projected by $\cos 45°$, has to match the point's speed:
+
+$$
+r\,\omega_i \cos 45° = \tfrac{1}{\sqrt 2}\big[(v_x - \omega y_i) + s_i (v_y + \omega x_i)\big]
+$$
+
+The $\tfrac{1}{\sqrt 2}$ cancels, and putting in $x_i = \pm l_x$, $y_i = \pm l_y$ gives the four rows.
+
+Fit the wheels the other way round, so that from above the rollers make an "O" instead of an X, and every $s_i$ flips. The sideways column changes sign and the spin terms become $\pm(l_x - l_y)$. On a square base that's zero: the wheels can't control the spin at all. That's why the X layout is the standard one.
+</UnderTheHood>
+
+---
+
+## And *back* again
+
+The reverse question comes up constantly: the wheel encoders say how fast each wheel turned, so how did the robot move? That's mecanum odometry.
+
+Four wheel speeds, three unknowns. One combination of wheel speeds produces no motion at all: front wheels forwards and rear wheels backwards. The front and rear pairs push against each other and the robot stays put while the rollers slip. Any wheel speeds can be split into a real motion plus some of that fighting.
+
+$$
+v_x = \tfrac{r}{4}(\omega_{FL} + \omega_{FR} + \omega_{RL} + \omega_{RR}), \quad
+v_y = \tfrac{r}{4}(-\omega_{FL} + \omega_{FR} + \omega_{RL} - \omega_{RR}), \quad
+\omega = \tfrac{r}{4(l_x + l_y)}(-\omega_{FL} + \omega_{FR} - \omega_{RL} + \omega_{RR})
+$$
+
+These are what numpy's **pseudo-inverse** of the mixing matrix gives you: the best fit when four numbers have to explain three.
+
+```python exercise title="mecanum_body_velocity(wheels, r=0.05, lx=0.2, ly=0.15)" hint="Build the same M as before and return np.linalg.pinv(M) @ np.asarray(wheels). (Or use the three formulas above.)"
+import numpy as np
+
+def mecanum_body_velocity(wheels, r=0.05, lx=0.2, ly=0.15):
+    # wheels = [w_FL, w_FR, w_RL, w_RR] in rad/s; return np.array([vx, vy, omega])
+    ...
+```
+
+```python tests
+import numpy as np
+b = mecanum_body_velocity([10, 10, 10, 10])
+assert np.shape(b) == (3,), "return three numbers: vx, vy, omega"
+assert np.allclose(b, [0.5, 0, 0]), f"all wheels at 10 rad/s is 0.5 m/s straight forwards, got {b}"
+assert np.allclose(mecanum_body_velocity([9, 11, 11, 9]), [0.5, 0.05, 0]), "[9, 11, 11, 9] is 0.5 m/s forwards with a 0.05 m/s drift to the left"
+assert np.allclose(mecanum_body_velocity([-7, 7, -7, 7]), [0, 0, 1]), "[-7, 7, -7, 7] is a spin at 1 rad/s"
+assert np.allclose(mecanum_body_velocity([1, 1, -1, -1]), [0, 0, 0]), "front wheels forwards and rear wheels backwards only fight: no motion"
+assert np.allclose(mecanum_body_velocity([0.5, 0.5, 0.5, 0.5], r=0.1), [0.05, 0, 0]), "use the r argument"
+```
+
+```python solution
+import numpy as np
+
+def mecanum_body_velocity(wheels, r=0.05, lx=0.2, ly=0.15):
+    k = lx + ly
+    M = np.array([[1, -1, -k],
+                  [1,  1,  k],
+                  [1,  1, -k],
+                  [1, -1,  k]]) / r
+    return np.linalg.pinv(M) @ np.asarray(wheels, dtype=float)
+```
+
+```python run title="Round trip"
+twist = (0.3, -0.2, 0.5)
+wheels = mecanum_wheel_speeds(*twist)
+print("wheel speeds:", wheels.round(2), "rad/s")
+print("back to a motion:", mecanum_body_velocity(wheels).round(3))
+print("with some fighting added:", mecanum_body_velocity(wheels + [2, 2, -2, -2]).round(3))
+```
+
+<DeepDive title="Least squares, and why fighting matters">
+The mixing matrix $M$ is 4 × 3, so it has a one-dimensional left null space: the vector $n = (1, 1, -1, -1)$ with $n^\top M = 0$. Wheel speeds along $n$ produce no motion. Its pseudo-inverse $M^+ = (M^\top M)^{-1} M^\top$ maps any four measured speeds to the motion that best explains them in the least-squares sense, and throws the $n$ part away.
+
+That makes $n$ a useful check. If the measured wheel speeds have a large $n$ component, the wheels are fighting: a motor is lagging, a roller is slipping, or one wheel is off the ground. Controllers that run each motor on its own speed loop leave a small fight between them; it shows up as heat, wasted current and creeping slip, and some bases monitor it.
+</DeepDive>
+
+---
+
+## What it *costs*
+
+Sliding sideways isn't free.
+
+- **Less push.** Each wheel can only push along its rollers' diagonal, so only about 71% (cos 45°) of each wheel's grip points the way the robot is going. The sideways halves cancel inside the robot. (A simplification: it assumes the floor gives every wheel the same grip.)
+- **Rollers slip.** On carpet, dirt or a gap between floor tiles, rollers skid or catch, and the robot drifts. Mecanum bases want smooth, flat, clean floors.
+- **Bumpy ride.** The load rolls from one roller to the next, so the base vibrates, more on small wheels.
+- **Worse odometry.** With rollers slipping, wheel encoders don't measure the motion as well as on a diff drive.
+
+**Omni wheels** give the same freedom with simpler maths. Three of them, 120° apart and pointing round the robot (a **kiwi drive**), can move in any direction and spin. Each wheel only cares about the robot's speed along its own rolling direction:
+
+```python run title="A three-wheel omni base"
+import numpy as np
+
+r, R = 0.05, 0.15                    # wheel radius, distance from the middle to each wheel
+angles = np.radians([90, 210, 330])  # where the wheels are, round the robot
+K = np.array([[-np.sin(a), np.cos(a), R] for a in angles]) / r
+
+print("sliding left at 0.3 m/s:", (K @ [0, 0.3, 0]).round(2), "rad/s")
+print("driving forwards at 0.3 m/s:", (K @ [0.3, 0, 0]).round(2), "rad/s")
+print("a square matrix that can be inverted:", abs(np.linalg.det(K)) > 1e-9)
+```
+
+<Quiz
+  question="A mecanum robot works perfectly in the lab but drifts off course in a carpeted office. What's the most likely cause?"
+  options={["The mixing matrix has a sign wrong", "The rollers slip and catch on the carpet", "Mecanum bases can't drive straight"]}
+  answer={1}
+  feedback={["A sign error would show up in the lab too: it would drive the wrong way, not drift.", null, "On a hard floor it drove straight. The floor changed, not the maths."]}
+  explain="The kinematics assume every roller rolls freely and the floor doesn't give. Carpet breaks both, so the motion no longer matches the wheel speeds. Closing the loop with a gyro or other sensors helps."
+/>
+
+---
+
+## Driving a *square*
+
+A holonomic base can do something no car can: follow a square without turning its body to match. Here it drives a 2 m square while slowly spinning, so a camera on top would sweep the whole room. Each step, the world-frame velocity is turned into the robot's frame (as in "Frames & transforms"), mixed into wheel speeds, and turned back into motion.
+
+```python run autorun title="A square, while spinning"
+import numpy as np
+import matplotlib.pyplot as plt
+
+corners = [(0, 0), (2, 0), (2, 2), (0, 2), (0, 0)]
+x, y, theta = 0.0, 0.0, 0.0
+speed, spin, dt = 0.4, 0.3, 0.05
+path, poses, fastest = [(x, y)], [], 0.0
+
+for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
+    d = np.array([x1 - x0, y1 - y0])
+    v_world = d / np.linalg.norm(d) * speed
+    for k in range(round(np.linalg.norm(d) / speed / dt)):
+        c, s = np.cos(theta), np.sin(theta)
+        vx = c * v_world[0] + s * v_world[1]          # world velocity in the robot's frame
+        vy = -s * v_world[0] + c * v_world[1]
+        wheels = mecanum_wheel_speeds(vx, vy, spin)
+        fastest = max(fastest, np.abs(wheels).max())
+        bvx, bvy, om = mecanum_body_velocity(wheels)  # what those wheel speeds do
+        x += (c * bvx - s * bvy) * dt
+        y += (s * bvx + c * bvy) * dt
+        theta += om * dt
+        path.append((x, y))
+        if k % 10 == 0:
+            poses.append((x, y, theta))
+
+print(f"turned {np.degrees(theta):.0f} degrees on the way round")
+print(f"fastest wheel: {fastest:.1f} rad/s")
+p = np.array(path)
+plt.plot(p[:, 0], p[:, 1], label="path")
+q = np.array(poses)
+plt.quiver(q[:, 0], q[:, 1], np.cos(q[:, 2]), np.sin(q[:, 2]), angles="xy", scale=12, width=0.006, label="where it faces")
+plt.axis("equal")
+plt.legend(loc="center")
+plt.title("A mecanum base drives a square while spinning")
+plt.show()
+```
+
+Try `spin = 0`: the robot drives the square facing the same way the whole time. A diff drive would have to stop and turn at every corner.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **mecanum wheel** can only push along the diagonal of its rollers. Four of them, in an X, add up to any motion.
+- The **mixing matrix** turns $(v_x, v_y, \omega)$ into four wheel speeds. State your conventions: they vary.
+- Going back from four wheel speeds to three numbers uses the **pseudo-inverse**; the leftover is the wheels fighting.
+- The price: less push, slipping rollers, vibration and weaker odometry. **Omni wheels** (like a three-wheel kiwi drive) give the same freedom.
+
+</Recap>
+
+Next: a robot with only two wheels side by side, that has to keep driving to stay upright.

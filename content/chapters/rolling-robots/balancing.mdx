@@ -1,0 +1,225 @@
+## Always *falling*
+
+A **self-balancing robot** has two wheels side by side and a tall body above them, like a Segway. It has no castor and no kickstand. Left alone, it falls over.
+
+Physicists call this an **inverted pendulum**: a weight balanced above its pivot. Upright is a balance point, but an unstable one. The slightest lean lets gravity pull the top further over, which makes the lean bigger, which makes gravity pull harder. A tiny tilt grows fast.
+
+<Predict
+  question="This robot's centre of mass sits 0.5 m above its axle. Start it 2° from upright with the motors off. How long until it hits the floor?"
+  min={0}
+  max={4}
+  step={0.1}
+  unit=" s"
+  answer={1}
+  tolerance={0.3}
+  explain="About a second. For most of that time the lean is small and growing slowly; the last part of the fall happens in a rush. A robot like this needs its controller to react well within a fraction of a second."
+/>
+
+<BalanceBot fixed />
+
+The plot shows the problem. In the first half second the lean only grows from 2° to about 9°. A quarter of a second later it's past 25°, and then it runs away.
+
+---
+
+## Drive *under* it
+
+The robot can't push on the air. All it can do is turn its wheels. So when it leans forwards, it accelerates its wheels forwards, under the falling body. The base moves under the centre of mass, and the body tips back towards upright.
+
+The controller you'll tune here is a PD controller, the same kind as in "Feedback control", acting on the tilt:
+
+$$
+a = K_p\,\theta + K_d\,\dot\theta
+$$
+
+In words: accelerate the wheels in the direction you're leaning, harder the more you lean (**Kp**), and harder still if the lean is growing fast (**Kd**). θ is in radians; positive means leaning forwards.
+
+<BalanceBot />
+
+With Kp = 20 and Kd = 3 it stands. Press Push: it leans about 7°, catches itself, and then keeps rolling at about 1 m/s. Now set Kd to 0: it wobbles and never settles. Then drop Kp to 9 or less: it falls within 8 seconds, whatever Kd you choose.
+
+<KeyIdea>
+To stay up, a balancing robot drives its wheels *under* its centre of mass.
+</KeyIdea>
+
+<Analogy title="A broom on your hand">
+Balance a broom upright on your palm. When it starts to fall left, you move your hand left, under it. You don't push the broom back; you put the support where the weight is going. The robot does the same thing with its wheels.
+</Analogy>
+
+<UnderTheHood title="The model in the visual">
+The body is a weight at height $l = 0.5$ m on a light pole, pivoting on an axle that the wheels accelerate at $a$. Gravity tips it over; accelerating the base underneath tips it back:
+
+$$
+l\,\ddot\theta = g\sin\theta - a\cos\theta, \qquad \ddot x = a
+$$
+
+The controller commands $a$ directly, as if the motors could produce any acceleration instantly. Real motors can't, so the simulation caps $a$ at 8 m/s² and the wheel speed at 3 m/s. A small seeded random shove each step stands in for a bumpy floor. The simulation steps at 240 Hz with semi-implicit Euler.
+
+A fuller model includes the wheels' mass and inertia and the motor torque, and is usually written for torque, not acceleration. The behaviour is the same: lean, catch, balance.
+</UnderTheHood>
+
+---
+
+## How hard to *react*
+
+Why does the robot fall when Kp is below about 10? Near upright, $\sin\theta \approx \theta$ and $\cos\theta \approx 1$, so gravity tips the body at a rate of $g\theta / l$. The wheels push it back at $K_p\theta / l$. Gravity's pull per unit of lean is $g = 9.81$ m/s². If Kp is smaller than that, the wheels push back less than gravity pulls, and the lean still grows. No amount of Kd fixes it: Kd only reacts to how fast the lean changes.
+
+Once Kp beats gravity, the robot has a spring pulling it upright, and Kd is the damper that stops the wobbling. That's the same pairing you met in "Feedback control".
+
+<Quiz
+  question="A heavier battery raises the robot's centre of mass. Its gains stay the same. What happens?"
+  options={["It needs a bigger Kp to stay up", "Kp only has to beat g, so it still stands, but it wobbles more slowly", "It falls, because taller is always less stable"]}
+  answer={1}
+  feedback={["The threshold is Kp > g, and g doesn't depend on height. Look at what l does in the equations.", null, "Taller makes it fall more slowly, not less stably. The controller still wins as long as Kp > g."]}
+  explain="The linearised model is l·θ̈ = (g − Kp)·θ − Kd·θ̇. The threshold Kp > g doesn't involve l, but a bigger l slows everything down: it falls more slowly and wobbles more slowly. That's why a tall broom is easier to balance than a pencil."
+/>
+
+<DeepDive title="Stability, poles and LQR">
+Linearise around upright and the tilt obeys
+
+$$
+\ddot\theta + \frac{K_d}{l}\dot\theta + \frac{K_p - g}{l}\theta = 0
+$$
+
+Its characteristic equation $s^2 + (K_d/l)s + (K_p - g)/l = 0$ has both roots in the left half-plane only if $K_d > 0$ and $K_p > g$. With $K_p < g$ one root is positive: a slow fall. With $K_d = 0$ the roots are purely imaginary: an oscillation that never dies, which the visual shows.
+
+The PD controller only watches the tilt, so nothing stops the robot rolling away after a push. Feeding back position and speed too gives a **full-state feedback** controller, $a = -K\mathbf{z}$ with $\mathbf{z} = (x, \dot x, \theta, \dot\theta)$. You can pick $K$ to put the four closed-loop poles where you want (**pole placement**), or let **LQR** pick it by minimising a weighted cost of errors and effort, as in "Beyond PID". The next visual uses pole placement.
+</DeepDive>
+
+---
+
+## Balance *in code*
+
+One time step of the tilt, using the same semi-implicit Euler as the visual: update the tilt rate first, then the tilt with the new rate.
+
+```python exercise title="balance_step(theta, omega, a, dt, l=0.5, g=9.81)" hint="omega = omega + (g*math.sin(theta) - a*math.cos(theta)) / l * dt, then theta = theta + omega * dt (with the NEW omega). Return (theta, omega)."
+import math
+
+def balance_step(theta, omega, a, dt, l=0.5, g=9.81):
+    # theta: tilt (rad, + = leaning forwards), omega: tilt rate (rad/s),
+    # a: wheel acceleration (m/s²). Return the new (theta, omega).
+    ...
+```
+
+```python tests
+import math
+th, om = balance_step(0.0, 0.0, 0.0, 0.01)
+assert th == 0 and om == 0, "perfectly upright and still, with no acceleration, it should stay put"
+th, om = balance_step(0.1, 0.0, 0.0, 0.01)
+assert om > 0 and th > 0.1, "leaning forwards with the motors off, the lean should grow"
+assert abs(om - 9.81 * math.sin(0.1) / 0.5 * 0.01) < 1e-12, "the tilt rate should grow by (g sin θ − a cos θ) / l × dt"
+assert abs(th - (0.1 + om * 0.01)) < 1e-12, "update theta with the NEW omega (semi-implicit Euler)"
+th, om = balance_step(0.1, 0.0, 9.81 * math.tan(0.1), 0.01)
+assert abs(om) < 1e-12, "accelerating at g·tan θ exactly balances the lean: the tilt rate shouldn't change"
+```
+
+```python solution
+import math
+
+def balance_step(theta, omega, a, dt, l=0.5, g=9.81):
+    omega = omega + (g * math.sin(theta) - a * math.cos(theta)) / l * dt
+    theta = theta + omega * dt
+    return theta, omega
+```
+
+```python run autorun title="Three pairs of gains"
+import math
+import matplotlib.pyplot as plt
+
+dt = 1 / 240
+for kp, kd in [(8, 3), (20, 0), (20, 3)]:
+    theta, omega = math.radians(5), 0.0
+    ts, tilts = [], []
+    for k in range(round(4 / dt)):
+        a = kp * theta + kd * omega              # the PD controller
+        theta, omega = balance_step(theta, omega, a, dt)
+        if abs(theta) > math.radians(80):
+            break
+        ts.append(k * dt)
+        tilts.append(math.degrees(theta))
+    print(f"Kp = {kp:2d}, Kd = {kd}: tilt after {ts[-1]:.1f} s is {tilts[-1]:+.1f} degrees")
+    plt.plot(ts, tilts, label=f"Kp = {kp}, Kd = {kd}")
+
+plt.axhline(0, linewidth=1, linestyle="--")
+plt.ylim(-20, 40)
+plt.xlabel("time (s)")
+plt.ylabel("tilt (degrees)")
+plt.legend()
+plt.title("Starting 5° from upright")
+plt.show()
+```
+
+The Kp = 8 robot leans further and further until it falls. Kp = 20 with no Kd swings back and forth through upright, 5° each way, for ever. Add Kd = 3 and it settles in about a second.
+
+---
+
+## Lean to *go*
+
+Now the strange part. Ask a balancing robot to drive forwards and watch its wheels closely.
+
+<LeanToGo />
+
+It rolls *backwards* first. With "Normal" it backs up 4 cm before heading off.
+
+Here's why. To accelerate forwards and not fall over backwards, the robot has to lean forwards, like you do when you start to run. But the only way it can tip its body forwards is to pull its wheels backwards, out from under it. So it rolls back a little, the body tips forward, and then the wheels chase the lean all the way to the target. To stop, it does the opposite: it surges forwards briefly to lean back.
+
+A system that has to go the wrong way before it can go the right way is called **non-minimum phase**. It limits how fast you can make it respond: ask for "Brisk" and the backward dip doubles, to 8 cm.
+
+<Quiz
+  question="A balancing robot is standing still, and you want it to reverse 1 m. What does it do first?"
+  options={["Rolls backwards straight away", "Rolls forwards a little", "Leans backwards without moving its wheels"]}
+  answer={1}
+  feedback={["If its wheels went backwards first, the body would tip forwards: the wrong lean for reversing.", null, "It can only change its lean by moving its wheels. The wheels are its only actuator."]}
+  explain="To accelerate backwards it has to lean backwards, and the only way to tip back is to drive the wheels forwards for a moment. It's the mirror image of the dip you saw."
+/>
+
+<DeepDive title="The zero in the right half-plane">
+Linearised, the wheels' position and the tilt both follow from the acceleration $a$: $x = a/s^2$ and $\theta = -a/(l s^2 - g)$. Eliminate $a$ and the position follows the lean through
+
+$$
+\frac{X(s)}{\Theta(s)} = -\frac{l s^2 - g}{s^2}
+$$
+
+which has a zero at $s = +\sqrt{g/l} \approx 4.4$ rad/s, in the right half-plane. A right-half-plane zero always makes the step response start in the wrong direction, and no controller can remove it. The faster you ask the robot to move, the more the zero shows.
+
+The controller in the visual feeds back $(x, \dot x, \theta, \dot\theta)$ with gains that put all four poles at $s = -3$ for "Normal": $a = 4.13\,(x - x_{\text{target}}) + 5.50\,\dot x + 38.9\,\theta + 8.75\,\dot\theta$. Look at the position term: when the robot is behind its target, it commands a *backward* acceleration. That's the dip, written into the gains.
+
+A human riding a Segway doesn't see the dip, because the rider leans their own body first. The machine follows the lean.
+</DeepDive>
+
+---
+
+## Real *robots*
+
+A real balancing robot needs two more things.
+
+**It has to measure its tilt.** An **IMU** (inertial measurement unit) holds a gyroscope, which measures the tilt *rate* smoothly but drifts, and an accelerometer, which feels which way gravity points but is jolted by every bump. Blending the two is exactly the job of the filters in "Noise & the Kalman filter".
+
+**Its motors have limits.** To accelerate steadily at $a$, the robot has to hold a lean of $\theta$ with $\tan\theta = a/g$. And to catch a fall from a lean θ, the wheels need at least $g\tan\theta$ of acceleration.
+
+```python run title="How far must it lean?"
+import math
+
+g = 9.81
+for a in [0.5, 1, 2, 3, 8]:
+    print(f"accelerating at {a:3} m/s² needs a lean of {math.degrees(math.atan(a / g)):4.1f} degrees")
+
+a_max = 8.0
+print(f"with {a_max} m/s² motors, it can't catch a fall past {math.degrees(math.atan(a_max / g)):.1f} degrees")
+```
+
+Past about 39°, the visual's robot is lost, however good its controller. Real robots stay far from that: they limit how hard you can ask them to accelerate.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A two-wheeled balancing robot is an **inverted pendulum**: it falls unless its wheels keep driving under its centre of mass.
+- A PD controller on the tilt, $a = K_p\theta + K_d\dot\theta$, holds it up if **Kp beats gravity** ($K_p > g$) and Kd damps the wobble.
+- To hold its position too, it needs **full-state feedback** (position, speed, tilt, tilt rate), tuned by pole placement or LQR.
+- To drive forwards it must first roll **backwards** to lean forwards: it's **non-minimum phase**.
+
+</Recap>
+
+Next: the project. You'll script a car into a parallel parking space, and check it never touches the cars around it.

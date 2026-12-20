@@ -1,0 +1,194 @@
+## One *turning centre*
+
+A car's rear wheels are fixed. Its front wheels steer. When it turns, every wheel rolls around the same point, the **turning centre**. It's the same idea as the ICC of a differential drive in "Forward kinematics".
+
+For no tyre to skid, each wheel's axle line has to pass through that one point. The rear wheels share an axle, so the turning centre always sits somewhere along the rear axle line. Now look at the front wheels: the inner one is closer to the centre, so it has to turn more sharply than the outer one. A steering linkage that does this is called **Ackermann steering**, and almost every car has one.
+
+<AckermannGeometry initial={25} />
+
+At 25°, the inner wheel turns to 28.4° and the outer to 22.3°. Switch to "Both the same" and the axle lines miss each other: there's no single centre, so one front tyre has to scrub sideways round every bend.
+
+<UnderTheHood title="The Ackermann condition">
+Put the turning centre at distance $R$ from the middle of the rear axle, and call the wheelbase (rear axle to front axle) $L$ and the distance between the front wheels $w$. Each front wheel points perpendicular to the line from the centre, so
+
+$$
+\tan\delta_{\text{inner}} = \frac{L}{R - w/2}, \qquad \tan\delta_{\text{outer}} = \frac{L}{R + w/2}
+$$
+
+Subtract the cotangents and $R$ drops out:
+
+$$
+\cot\delta_{\text{outer}} - \cot\delta_{\text{inner}} = \frac{w}{L}
+$$
+
+That's the **Ackermann condition**. For this car, $L = 2.6$ m and $w = 1.55$ m, so $w / L \approx 0.60$ at every steering angle. A four-bar linkage gets close to it; race cars sometimes deliberately don't, because at speed the tyres slip a little anyway.
+</UnderTheHood>
+
+---
+
+## The bicycle *model*
+
+Two front wheels at slightly different angles are fiddly to work with. Since they agree on the turning centre, you can replace them with one imaginary wheel in the middle of the front axle, steered at an angle **δ** (delta). Do the same with the rear wheels and the car becomes a bicycle. This is the **kinematic bicycle model**.
+
+Track the middle of the rear axle, with heading θ and speed v. Because the rear wheels never slide sideways, that point always moves along the heading. The steering sets how fast the heading turns:
+
+$$
+\dot x = v\cos\theta, \qquad \dot y = v\sin\theta, \qquad \dot\theta = \frac{v \tan\delta}{L}
+$$
+
+In words: the car moves forwards along its heading like the unicycle model from "Sense, think, act", but its turning rate ω isn't free any more. It's the speed times the tangent of the steering angle, divided by the wheelbase. No speed, no turning.
+
+<CarDriver />
+
+The steering starts on full lock, left 35°. Press Drive: at 1 m/s the car circles a turning centre 3.71 m from its rear axle, turning at 0.27 rad/s. Double the speed and it goes round the same circle twice as fast: for a car, the steering sets the circle, and the speed only sets how quickly you go round it. Try reversing too.
+
+<Quiz
+  question="A diff drive can set its turning rate ω to anything at any speed. What can a car do when its speed is zero?"
+  options={["Turn on the spot, slowly", "Turn the steering wheel, but its heading doesn't change", "Nothing at all"]}
+  answer={1}
+  feedback={["θ̇ = v tan δ / L. With v = 0, the heading doesn't change, whatever δ is.", null, "It can still turn its front wheels. That changes δ, but not the heading."]}
+  explain="With v = 0 the bicycle model gives θ̇ = 0. Steering on the spot only turns the wheels (and scuffs the tyres); the car's heading changes only while it rolls."
+/>
+
+---
+
+## The model *in code*
+
+One time step of the bicycle model is the unicycle step with ω replaced by v tan δ / L.
+
+```python exercise title="bicycle_step(x, y, theta, v, delta, L, dt)" hint="new x = x + v*cos(theta)*dt, new y = y + v*sin(theta)*dt, new theta = theta + v*tan(delta)/L*dt. Use the old theta for x and y."
+import math
+
+def bicycle_step(x, y, theta, v, delta, L, dt):
+    # (x, y, theta) is the middle of the rear axle; return the new pose
+    ...
+```
+
+```python tests
+import math
+nx, ny, nt = bicycle_step(0, 0, 0, 2.0, 0.0, 2.6, 0.5)
+assert abs(nx - 1.0) < 1e-9 and abs(ny) < 1e-9 and nt == 0, "with the wheels straight, 2 m/s for 0.5 s should move 1 m along x"
+nx, ny, nt = bicycle_step(0, 0, 0, 1.0, math.atan(0.5), 2.0, 0.1)
+assert abs(nt - 0.025) < 1e-9, "theta should grow by v * tan(delta) / L * dt = 1 * 0.5 / 2 * 0.1 = 0.025"
+assert abs(ny) < 1e-9, "x and y should use the OLD heading, before it turns"
+nx, ny, nt = bicycle_step(0, 0, 0, -1.0, math.atan(0.5), 2.0, 0.1)
+assert nt < 0 and nx < 0, "reversing with the wheels turned left should move back and turn the heading the other way"
+```
+
+```python solution
+import math
+
+def bicycle_step(x, y, theta, v, delta, L, dt):
+    new_x = x + v * math.cos(theta) * dt
+    new_y = y + v * math.sin(theta) * dt
+    new_theta = theta + v * math.tan(delta) / L * dt
+    return new_x, new_y, new_theta
+```
+
+Now drive it for 6 seconds at three steering angles.
+
+```python run autorun title="Three steering angles"
+import math
+import matplotlib.pyplot as plt
+
+L, v, dt = 2.6, 2.0, 0.05
+for deg in [10, 20, 35]:
+    x, y, theta = 0.0, 0.0, 0.0
+    xs, ys = [x], [y]
+    for k in range(round(6 / dt)):
+        x, y, theta = bicycle_step(x, y, theta, v, math.radians(deg), L, dt)
+        xs.append(x)
+        ys.append(y)
+    print(f"delta = {deg:2d} degrees: radius {L / math.tan(math.radians(deg)):5.2f} m")
+    plt.plot(xs, ys, label=f"δ = {deg}°")
+
+plt.axis("equal")
+plt.legend()
+plt.title("12 m of driving at three steering angles")
+plt.show()
+```
+
+---
+
+## How tight can it *turn*?
+
+At a steady steering angle the rear axle drives a circle of radius
+
+$$
+R = \frac{L}{\tan\delta}
+$$
+
+Steering is limited, usually to somewhere between 30° and 40°. The smallest circle the car can drive is its **minimum turning radius**, at full lock: $R_{\min} = L / \tan\delta_{\max}$. Longer cars turn wider.
+
+<Predict
+  question="A small delivery robot has a wheelbase of 0.5 m and steers up to 30°. What's its minimum turning radius (at the middle of its rear axle)?"
+  min={0}
+  max={2}
+  step={0.05}
+  unit=" m"
+  answer={0.87}
+  tolerance={0.1}
+  explain="0.5 / tan 30° = 0.5 / 0.577 ≈ 0.87 m. It can't turn any tighter than that, so a U-turn needs a corridor at least about 1.7 m wide, plus the robot's own width."
+/>
+
+For the car in this lesson, $R_{\min} = 2.6 / \tan 35° = 3.71$ m. That's the radius of the rear axle's path. The outer front wheel swings round a wider circle, which is why a car with a 3.71 m turning radius still needs a road about 10.4 m wide, kerb to kerb, to U-turn in one go.
+
+<UnderTheHood title="Kerb-to-kerb turning circle">
+Car makers quote a **turning circle**: the diameter of the circle traced by the outer front wheel at full lock. The outer front wheel sits $L$ ahead of the rear axle and $w/2$ further out, so its circle has radius
+
+$$
+\sqrt{(R_{\min} + w/2)^2 + L^2} = \sqrt{(3.71 + 0.78)^2 + 2.6^2} \approx 5.19 \text{ m}
+$$
+
+That's a turning circle of about 10.4 m, typical for a family car. The front corner of the body swings wider still, about 11.7 m across.
+</UnderTheHood>
+
+---
+
+## Why parking takes *wiggles*
+
+A car can't slide sideways into a space. To move sideways, it has to turn one way and then the other. Reverse with the wheels on full right lock and the rear swings towards the kerb; switch to full left lock and the car straightens up again, further over. Those two arcs make an S.
+
+<CarDriver initialMode="park" />
+
+Try it: speed −1 m/s, steering right 35°, Drive. When the car points about 45° into the space, swing the steering to left 35° and let it straighten up. You'll probably need a couple of goes. You'll script this exact manoeuvre in the project.
+
+Each arc of the S turns the car through an angle φ and back. With both arcs at the minimum radius, the car shifts sideways by $2R(1 - \cos\varphi)$ while moving $2R\sin\varphi$ along the kerb. For this car to shift 2 m sideways:
+
+```python run title="How long an S do you need?"
+import math
+
+L, delta_max = 2.6, math.radians(35)
+R = L / math.tan(delta_max)
+shift = 2.0                                # metres towards the kerb
+
+phi = math.acos(1 - shift / (2 * R))       # how far each arc turns
+print(f"minimum turning radius: {R:.2f} m")
+print(f"each arc turns {math.degrees(phi):.1f} degrees and is {R * phi:.2f} m long")
+print(f"the car travels {2 * R * math.sin(phi):.2f} m along the kerb")
+```
+
+A 2 m sideways shift costs 5.07 m along the kerb. A 4.4 m car with that move alone needs a long gap. Real drivers make up for it with extra back-and-forth moves.
+
+<DeepDive title="Lie brackets: sideways from two moves that can't go sideways">
+The car has two controls, and each gives it one direction of motion at a time: rolling (along the heading, turning as set by δ) and steering (which changes δ but doesn't move the car). Neither points sideways. But alternate them in a loop, forward with left lock, forward with right lock, then straight back, and the net effect is a small sideways shift with no change in heading. For a turn of φ each way, the shift is $2R(1-\cos\varphi) \approx R\varphi^2$: second order in φ. With φ = 10° and R = 3.71 m it's about 11 cm per wiggle, for 1.29 m forwards and 1.29 m back.
+
+That second-order motion is what mathematicians call a **Lie bracket** of the two motion directions. **Chow's theorem** says that if the motions and their brackets together span every direction, the robot can reach every pose nearby. That's why non-holonomic robots like cars and diff drives can still go anywhere.
+
+For a car that can reverse, the shortest path between two poses is always made of full-lock arcs and straight lines, at most five pieces (Reeds and Shepp, 1990). For one that only drives forwards, the answer is Dubins paths (Dubins, 1957). Planners for real cars build on both.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- When a car turns, all its wheels roll around one **turning centre** on the rear axle line. **Ackermann steering** turns the inner wheel more to make that work.
+- The **kinematic bicycle model** tracks the middle of the rear axle: $\dot x = v\cos\theta$, $\dot y = v\sin\theta$, $\dot\theta = v\tan\delta / L$.
+- A car can't turn without moving. Its **minimum turning radius** is $L / \tan\delta_{\max}$.
+- Moving sideways takes an S of two arcs, or many small wiggles. That's why parking needs manoeuvres.
+
+</Recap>
+
+Next: wheels with rollers that let a robot slide sideways in one move.
