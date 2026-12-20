@@ -1,0 +1,228 @@
+## Learning without a *map*
+
+The value map in the last lesson needed the rules of the world: where every move leads and what it pays. That's a **model** of the world. A real robot rarely has one. Nobody tells it in advance that the floor by the loading bay drops away.
+
+**Q-learning** works without a model, from experience alone. The robot keeps a table with one number for every state and action, written **Q(s, a)**: its current guess of the return it will get if it takes action a in state s and plays well afterwards. Here that's four numbers per cell, one per direction.
+
+The move with the highest Q in a cell is the one the robot currently thinks is best: its **greedy** move. At first every Q is 0, so the robot knows nothing and moves more or less at random.
+
+<QLearningLive />
+
+Press Play and watch a few moves, then switch to Fast. Each cell is split into four triangles, one per move, coloured by that move's Q. The first ten episodes all end in a pit, and those moves turn crimson. Then orange spreads back from the charger, one cell at a time, until the arrows trace a route. By about episode 50 the greedy route from the start reaches the charger in 10 moves, the shortest there is.
+
+```python setup
+import numpy as np
+
+ROWS, COLS = 5, 7
+# The Q-table: Q[row, col] holds 4 numbers, one per action (0 up, 1 right, 2 down, 3 left).
+# With s = (row, col), Q[s] is that cell's 4 values and Q[s][a] is one of them.
+```
+
+---
+
+## Learn from one *move*
+
+Every move hands the robot four facts: where it was (s), what it did (a), the reward it got (r) and where it landed (s′). That's enough to improve one entry of the table.
+
+The robot asks: what was that move really worth? It got r straight away, and from s′ it can expect about the best Q-value there, discounted by γ. That sum is the **target**:
+
+$$
+\text{target} = r + \gamma \max_{a'} Q(s', a')
+$$
+
+The difference between the target and the old guess is the **error**. The robot moves its guess a fraction α (alpha) of the way to the target:
+
+$$
+Q(s, a) \leftarrow Q(s, a) + \alpha \,\big(\text{target} - Q(s, a)\big)
+$$
+
+The **learning rate** α, between 0 and 1, sets how far each update moves.
+
+<Predict
+  question="Q(s, right) starts at 0. The robot moves right, gets −1, and lands in a cell whose best Q is 8. With γ = 0.9 and α = 0.5, what's the new Q(s, right)?"
+  min={-2}
+  max={8}
+  step={0.1}
+  answer={3.1}
+  tolerance={0.15}
+  explain="Target: −1 + 0.9 × 8 = 6.2. Error: 6.2 − 0 = 6.2. Q moves half of that: 0 + 0.5 × 6.2 = 3.1."
+/>
+
+<QUpdate />
+
+Press Update to check your answer. Press it again: each repeat closes half the remaining gap, so Q goes 3.1, then 4.65, then about 5.4, closing in on 6.2. Try α = 1 (it jumps straight to the target) and α = 0.1 (it creeps).
+
+---
+
+## The update *in code*
+
+That one line is all of Q-learning's learning. Write it.
+
+```python exercise title="q_update(Q, s, a, r, s2, done, alpha, gamma)" hint="If done, target = r. Otherwise target = r + gamma * Q[s2].max(). Then Q[s][a] += alpha * (target - Q[s][a])."
+def q_update(Q, s, a, r, s2, done, alpha=0.5, gamma=0.9):
+    # s and s2 are (row, col) tuples, a is 0-3, done says whether the episode ended
+    # 1. work out the target (just r if the episode ended: there's nothing after it)
+    # 2. move Q[s][a] a fraction alpha of the way towards the target
+    ...
+```
+
+```python tests
+Q = np.zeros((ROWS, COLS, 4))
+Q[2, 3] = [5.2, 8.0, 3.1, 6.6]
+q_update(Q, (2, 2), 1, -1, (2, 3), False, alpha=0.5, gamma=0.9)
+assert abs(Q[2, 2, 1] - 3.1) < 1e-9, f"target -1 + 0.9 × 8 = 6.2, half way from 0 is 3.1, but Q is {Q[2, 2, 1]:.3f}"
+q_update(Q, (2, 2), 1, -1, (2, 3), False, alpha=0.5, gamma=0.9)
+assert abs(Q[2, 2, 1] - 4.65) < 1e-9, "a second identical update should close half the remaining gap: 4.65"
+assert Q[2, 3].tolist() == [5.2, 8.0, 3.1, 6.6], "only Q[s][a] should change, not the next cell's values"
+q_update(Q, (0, 5), 1, 10, (0, 6), True, alpha=0.5, gamma=0.9)
+assert abs(Q[0, 5, 1] - 5.0) < 1e-9, "when the episode ends, the target is just the reward (10), so Q becomes 5"
+q_update(Q, (4, 0), 0, -1, (3, 0), False, alpha=1.0, gamma=0.9)
+assert abs(Q[4, 0, 0] - (-1.0)) < 1e-9, "with alpha = 1, Q should jump straight to the target"
+```
+
+```python solution
+def q_update(Q, s, a, r, s2, done, alpha=0.5, gamma=0.9):
+    if done:
+        target = r
+    else:
+        target = r + gamma * Q[s2].max()
+    Q[s][a] += alpha * (target - Q[s][a])
+```
+
+Notice what's missing: no map, no list of pits, no rule for where moves lead. Everything the robot knows arrives through `r` and `s2`, from trying.
+
+<UnderTheHood title="Learning a guess from a guess">
+The target uses the robot's own guess for s′, which may be wrong too. Updating one guess towards another is called **bootstrapping**, and the error $r + \gamma \max_{a'} Q(s', a') - Q(s, a)$ is the **temporal-difference (TD) error**: the surprise between what the robot expected before the move and what it expects after. Rewards near the charger are real from the first visit; their effect then flows backwards one move per update, which is why the orange spread back from the charger in the visual.
+</UnderTheHood>
+
+---
+
+## Explore or *exploit*?
+
+Every move, the robot has a choice. **Exploit**: take the greedy move, the one it believes is best. Or **explore**: try something else, in case its beliefs are wrong.
+
+Only ever exploiting has a trap. Here's a robot that can use one of two chargers. A pays 5 and B pays 8, but the robot doesn't know that. Both guesses start at 0.
+
+```python run title="Two chargers: stick or explore?"
+payout = [5, 8]      # what each charger really pays (the robot doesn't know this)
+
+def visit_chargers(epsilon, visits=100, seed=0):
+    rng = np.random.default_rng(seed)
+    Q = np.zeros(2)                       # the robot's guess for each charger
+    picks = [0, 0]
+    for t in range(visits):
+        if rng.random() < epsilon:
+            a = int(rng.integers(2))      # explore: pick at random
+        else:
+            a = int(np.argmax(Q))         # exploit: the best guess so far
+        Q[a] += 0.5 * (payout[a] - Q[a])  # learn from what it got
+        picks[a] += 1
+    return picks, Q
+
+for eps in [0.0, 0.1]:
+    picks, Q = visit_chargers(eps)
+    print(f"epsilon = {eps}: A {picks[0]:3d} times, B {picks[1]:3d} times, guesses {np.round(Q, 1)}")
+```
+
+The greedy robot picked A first (both guesses were tied at 0), got 5, and from then on A always looked better than B's untried 0. It never found out B pays more. The robot that explores one move in ten tried B by chance, learned that it pays 8, and switched: B 80 times out of 100.
+
+<Analogy title="Your usual restaurant">
+If you always eat at your favourite restaurant, you'll never find out the new place round the corner is better. If you always try somewhere new, you'll eat a lot of bad dinners. Most people mostly go to the favourite and sometimes try something new. That's exactly the balance a learning robot needs.
+</Analogy>
+
+---
+
+## ε-greedy *in code*
+
+The simplest way to balance the two is **ε-greedy**: with a small probability ε (epsilon), pick a random action; otherwise pick the greedy one. With ε = 0.1, about one move in ten is an experiment.
+
+```python exercise title="epsilon_greedy(q_values, epsilon, rng)" hint="if rng.random() < epsilon: return int(rng.integers(len(q_values))). Otherwise return int(np.argmax(q_values))."
+def epsilon_greedy(q_values, epsilon, rng):
+    # q_values: the Q-values of the current state, one per action
+    # with probability epsilon return a random action, otherwise the one with the highest Q
+    ...
+```
+
+```python tests
+_rng = np.random.default_rng(0)
+assert all(epsilon_greedy([1, 5, 2, 0], 0.0, _rng) == 1 for _ in range(50)), "with epsilon = 0 always pick the highest Q (action 1 here)"
+_rng = np.random.default_rng(1)
+_counts = np.bincount([epsilon_greedy([0, 0, 0, 0], 1.0, _rng) for _ in range(4000)], minlength=4)
+assert all(850 < c < 1150 for c in _counts), f"with epsilon = 1 every action should come up about 1000 times in 4000, got {_counts.tolist()}"
+_rng = np.random.default_rng(2)
+_share = np.mean([epsilon_greedy([1, 5, 2, 0], 0.2, _rng) == 1 for _ in range(4000)])
+assert 0.82 < _share < 0.88, f"with epsilon = 0.2 the greedy action should come up about 85% of the time, got {_share:.0%}"
+assert epsilon_greedy([3.0, -1.0], 0.0, np.random.default_rng(3)) == 0, "it should work for any number of actions, not just 4"
+```
+
+```python solution
+def epsilon_greedy(q_values, epsilon, rng):
+    if rng.random() < epsilon:
+        return int(rng.integers(len(q_values)))
+    return int(np.argmax(q_values))
+```
+
+<Quiz
+  question="A robot with 4 possible moves uses ε-greedy with ε = 0.2. How often does it take its greedy move?"
+  options={["80% of the time", "85% of the time", "20% of the time", "100% of the time"]}
+  answer={1}
+  feedback={["Close, but a random pick can land on the greedy move too.", null, "That's how often it explores.", "It explores 20% of the time."]}
+  explain="80% of the time it exploits. The other 20% it picks at random, and one time in four that random pick is the greedy move anyway: 80% + 20% ÷ 4 = 85%."
+/>
+
+---
+
+## Tune the *learner*
+
+Here's the warehouse again, now with ε and α to play with. Press Reset, change one thing, then press +100 episodes twice.
+
+<QLearningLive full />
+
+- **ε = 0.5.** It still learns the route, but half its moves are random, so it keeps falling into pits. After 200 episodes, only about half of the last 50 ended at the charger; with ε = 0.1, 49 of the 50 did. You pay for exploring while you learn.
+- **α = 0.05.** Each update moves only a twentieth of the way. After 100 episodes the greedy route still doesn't reach the charger.
+
+Once the table is good, a robot can set ε to 0 and use the greedy policy. Q-learning learns the greedy policy even while it behaves partly at random, which is why it's called **off-policy**.
+
+<DeepDive title="Why ε = 0 still learns this floor">
+Set ε to 0, Reset and press +100: it still finds the 10-move route. Every untried move starts at Q = 0, and every tried move here quickly goes negative (each step costs 1), so the greedy move is often the one it hasn't tried yet. Starting the table higher than any real value is called **optimistic initialisation**, and it's a cheap form of exploration. It isn't reliable in general: with positive rewards along the way, the two-charger trap returns.
+
+Q-learning was introduced by Chris Watkins in 1989. Watkins and Dayan (1992) proved that the table converges to the true optimal Q-values, provided every state–action pair keeps being tried and α shrinks over time in the right way. In practice people use a small constant α, or decay ε as learning goes on.
+</DeepDive>
+
+---
+
+## When the table is too *big*
+
+This floor has 26 cells the robot can stand on, times 4 moves: a table of 104 numbers. A real robot's state isn't a cell number. It's joint angles, speeds, a camera image.
+
+<Quiz
+  question="A robot's state is 3 numbers, each chopped into 50 levels, and it has 5 actions. How many entries does its Q-table need?"
+  options={["750", "125,000", "625,000", "15"]}
+  answer={2}
+  feedback={["That's 50 × 3 × 5. The levels multiply: every combination of the three numbers is a different state.", "That's the number of states (50 × 50 × 50). Each state needs one Q per action.", null, "Far more: every combination of the three numbers is a separate state."]}
+  explain="50 × 50 × 50 = 125,000 states, times 5 actions = 625,000 entries. Add a fourth number and it's 31 million."
+/>
+
+Tables blow up fast. Chop each of a 7-joint arm's angles into 100 levels and you get 100⁷ = 10¹⁴ states, far more than any robot could visit. The fix is to replace the table with a function that estimates Q from the state, usually a neural network. Similar states then share what they've learned, so the robot doesn't have to visit every one.
+
+<DeepDive title="From tables to deep RL">
+In 2015, DeepMind's **DQN** (deep Q-network) learned to play 49 Atari games from the screen pixels and the score, using a neural network in place of the table and the same Q-learning update (Mnih and colleagues, *Nature*). Two tricks kept it stable: replaying a memory of past moves in random order, and computing targets with a slowly updated copy of the network.
+
+Robots usually have continuous actions (a motor torque, not "up" or "left"), where taking a max over actions is awkward. They mostly use **policy-gradient** and **actor–critic** methods, which learn the policy directly alongside a value estimate. PPO (Schulman and colleagues, 2017) and SAC (Haarnoja and colleagues, 2018) are common choices, and PPO running in fast parallel simulators is now a common way to train walking controllers for quadrupeds like the ones in the legged robots chapter.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Q-learning** keeps a table **Q(s, a)**: how good each action is in each state. No model of the world needed.
+- After each move: target = r + γ × best Q in s′, then move Q(s, a) a fraction **α** towards it.
+- **Explore** to find better options, **exploit** to use what you know. **ε-greedy** does both.
+- Exploring costs reward while learning; a learning rate that's too small learns slowly.
+- Tables only work for small worlds. Bigger ones replace the table with a neural network.
+
+</Recap>
+
+Next: instead of trial and error, learn by copying an expert.

@@ -1,0 +1,352 @@
+## Project: Teach a robot to *navigate*
+
+<Brief
+  goal="Build a warehouse gridworld, train a robot to cross it with Q-learning, and test how safe its route is."
+  time="30 min"
+  skills={["Rewards and episodes", "ε-greedy exploration", "The Q-learning update", "Evaluating a policy"]}
+>
+
+A robot has to cross a warehouse floor from its start to a delivery point. The quickest route runs along the edge of a loading dock: drive off it and the robot falls a metre onto the concrete. Nobody gives the robot a map. It learns from tries, rewards and a table of Q-values, and you'll write every piece.
+
+</Brief>
+
+The cells share memory, like a notebook. Run them in order.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+ROWS, COLS = 4, 10
+START, GOAL = (3, 0), (3, 9)                 # (row, column); row 0 is the far wall, row 3 the dock side
+EDGE = {(3, c) for c in range(1, 9)}         # the loading-dock edge between start and goal
+MOVES = [(-1, 0), (0, 1), (1, 0), (0, -1)]   # actions 0 up, 1 right, 2 down, 3 left
+
+def draw_floor(Q=None, path=None, title=None):
+    """Draw the floor. With Q: an arrow per cell for the greedy action. With path: the route."""
+    fig, ax = plt.subplots(figsize=(7.5, 3.4))
+    for c in range(1, 9):
+        ax.add_patch(plt.Rectangle((c - 0.5, 2.5), 1, 1, color="C1", alpha=0.3, lw=0))
+    ax.add_patch(plt.Rectangle((8.5, 2.5), 1, 1, color="C0", alpha=0.3, lw=0))
+    ax.text(0, 3, "start", ha="center", va="center", fontsize=10)
+    ax.text(9, 3, "goal", ha="center", va="center", fontsize=10)
+    ax.text(4.5, 3, "loading-dock edge: −100", ha="center", va="center", fontsize=10, color="C1")
+    if Q is not None:
+        for r in range(ROWS):
+            for c in range(COLS):
+                if (r, c) in EDGE or (r, c) == GOAL:
+                    continue
+                dr, dc = MOVES[int(np.argmax(Q[r, c]))]
+                ax.annotate("", xy=(c + 0.3 * dc, r + 0.3 * dr), xytext=(c - 0.3 * dc, r - 0.3 * dr),
+                            arrowprops=dict(arrowstyle="-|>", color="C2", lw=2))
+    if path is not None:
+        ax.plot([c for r, c in path], [r for r, c in path], color="C2", lw=4, alpha=0.45, solid_capstyle="round")
+    ax.set_xlim(-0.5, COLS - 0.5)
+    ax.set_ylim(ROWS - 0.5, -0.5)
+    ax.set_xticks(np.arange(-0.5, COLS, 1))
+    ax.set_yticks(np.arange(-0.5, ROWS, 1))
+    ax.set_xticklabels([])
+    ax.set_yticklabels([])
+    ax.tick_params(length=0)
+    ax.set_aspect("equal")
+    if title:
+        ax.set_title(title)
+    plt.show()
+```
+
+```python run autorun title="The warehouse floor"
+draw_floor(title="Start bottom left, goal bottom right")
+```
+
+---
+
+<Milestone n={1} title="The world: step()" />
+
+First, the environment: given a state and an action, what happens? The rules:
+
+- Every move costs **−1** (time and battery).
+- Driving into the outer wall leaves the robot where it is (and still costs −1).
+- Driving onto the dock edge costs **−100** and ends the episode.
+- Reaching the goal costs the usual −1 and ends the episode.
+
+```python exercise title="step(state, action)" hint="r, c = state; dr, dc = MOVES[action]; nr, nc = r + dr, c + dc. Off the grid: return state, -1, False. In EDGE: return (nr, nc), -100, True. At GOAL: return (nr, nc), -1, True. Otherwise (nr, nc), -1, False."
+def step(state, action):
+    # return (next_state, reward, done)
+    ...
+```
+
+```python tests
+assert step((3, 0), 0) == ((2, 0), -1, False), "moving up from the start should reach (2, 0) for -1"
+assert step((3, 0), 3) == ((3, 0), -1, False), "driving into the left wall should leave you at (3, 0), for -1"
+assert step((0, 4), 0) == ((0, 4), -1, False), "driving into the far wall should leave you in place"
+assert step((3, 0), 1) == ((3, 1), -100, True), "driving right from the start goes over the edge: -100, episode over"
+assert step((2, 5), 2) == ((3, 5), -100, True), "driving down onto the edge from (2, 5) should cost -100 and end the episode"
+assert step((2, 9), 2) == ((3, 9), -1, True), "driving down from (2, 9) reaches the goal: -1 and the episode ends"
+```
+
+```python solution
+def step(state, action):
+    r, c = state
+    dr, dc = MOVES[action]
+    nr, nc = r + dr, c + dc
+    if not (0 <= nr < ROWS and 0 <= nc < COLS):
+        return state, -1, False
+    if (nr, nc) in EDGE:
+        return (nr, nc), -100, True
+    if (nr, nc) == GOAL:
+        return (nr, nc), -1, True
+    return (nr, nc), -1, False
+```
+
+The best possible episode is 11 moves (up, 9 times right, down), for a return of −11.
+
+---
+
+<Milestone n={2} title="Explore or exploit: choose_action()" />
+
+Now the robot's choice. Q is an array of shape `(ROWS, COLS, 4)`, so `Q[state]` is the four Q-values of a cell. Use ε-greedy, and call the random generator in exactly this order so everyone's results match: first `rng.random()`; if that's below ε, return `int(rng.integers(4))`; otherwise return the greedy action, `int(np.argmax(Q[state]))`.
+
+```python exercise title="choose_action(Q, state, epsilon, rng)" hint="if rng.random() < epsilon: return int(rng.integers(4)). Otherwise return int(np.argmax(Q[state]))."
+def choose_action(Q, state, epsilon, rng):
+    ...
+```
+
+```python tests
+_Q = np.zeros((ROWS, COLS, 4))
+_Q[2, 3] = [-5, -1, -9, -3]
+assert choose_action(_Q, (2, 3), 0.0, np.random.default_rng(0)) == 1, "with epsilon = 0, pick the action with the highest Q (1, right)"
+_rng = np.random.default_rng(1)
+_picks = [choose_action(_Q, (2, 3), 1.0, _rng) for _ in range(2000)]
+assert set(_picks) == {0, 1, 2, 3}, "with epsilon = 1, every action should come up"
+_rng = np.random.default_rng(2)
+_share = np.mean([choose_action(_Q, (2, 3), 0.2, _rng) == 1 for _ in range(4000)])
+assert 0.82 < _share < 0.88, f"with epsilon = 0.2 the greedy action should come up about 85% of the time, got {_share:.0%}"
+_a = choose_action(_Q, (2, 3), 0.5, np.random.default_rng(7))
+assert _a == 1, "call rng.random() first, then rng.integers(4) only when exploring (with seed 7 and epsilon 0.5 this exploits)"
+```
+
+```python solution
+def choose_action(Q, state, epsilon, rng):
+    if rng.random() < epsilon:
+        return int(rng.integers(4))
+    return int(np.argmax(Q[state]))
+```
+
+---
+
+<Milestone n={3} title="Learn from one move: q_update()" />
+
+The heart of it. After a move from `s` with action `a`, reward `r`, landing in `s2`: the target is `r` if the episode ended, otherwise `r + gamma * max(Q[s2])`. Move `Q[s][a]` a fraction `alpha` of the way towards it.
+
+```python exercise title="q_update(Q, s, a, r, s2, done, alpha, gamma)" hint="target = r if done else r + gamma * Q[s2].max(); then Q[s][a] += alpha * (target - Q[s][a])."
+def q_update(Q, s, a, r, s2, done, alpha, gamma):
+    # change Q in place; nothing to return
+    ...
+```
+
+```python tests
+_Q = np.zeros((ROWS, COLS, 4))
+_Q[2, 1] = [-4, -2, -100, -6]
+q_update(_Q, (2, 0), 1, -1, (2, 1), False, 0.5, 1.0)
+assert abs(_Q[2, 0, 1] - (-1.5)) < 1e-9, f"target -1 + 1.0 × (-2) = -3, half way from 0 is -1.5; got {_Q[2, 0, 1]}"
+q_update(_Q, (2, 5), 2, -100, (3, 5), True, 0.5, 1.0)
+assert abs(_Q[2, 5, 2] - (-50)) < 1e-9, "falling off ends the episode, so the target is just -100: half way is -50"
+q_update(_Q, (1, 1), 0, -1, (0, 1), False, 1.0, 0.9)
+assert abs(_Q[1, 1, 0] - (-1)) < 1e-9, "with alpha = 1 and a next cell of zeros, Q should become exactly -1"
+assert _Q[2, 1].tolist() == [-4, -2, -100, -6], "only Q[s][a] should change"
+```
+
+```python solution
+def q_update(Q, s, a, r, s2, done, alpha, gamma):
+    target = r if done else r + gamma * Q[s2].max()
+    Q[s][a] += alpha * (target - Q[s][a])
+```
+
+---
+
+<Milestone n={4} title="Practise: train()" />
+
+Put it together. For each episode: start at `START`, then repeat up to 200 moves: choose an action, step, update Q, add the reward to the episode's total, move to the new state, and stop if the episode is done. Record each episode's total in `returns`.
+
+```python exercise title="train(episodes=500, alpha=0.5, gamma=1.0, epsilon=0.1, seed=0)" hint="Inside the episode loop: s, total = START, 0. Then for t in range(200): a = choose_action(Q, s, epsilon, rng); s2, r, done = step(s, a); q_update(Q, s, a, r, s2, done, alpha, gamma); total += r; s = s2; if done: break. After the inner loop, returns.append(total)."
+def train(episodes=500, alpha=0.5, gamma=1.0, epsilon=0.1, seed=0):
+    rng = np.random.default_rng(seed)
+    Q = np.zeros((ROWS, COLS, 4))
+    returns = []
+    for episode in range(episodes):
+        # one episode: choose, step, update, until done or 200 moves
+        ...
+    return Q, returns
+```
+
+```python tests
+_Q, _r = train(episodes=500, seed=0)
+assert len(_r) == 500, "return one total per episode"
+assert _Q.shape == (ROWS, COLS, 4), "Q should keep its shape (ROWS, COLS, 4)"
+assert min(_r[:20]) <= -100, "early on, the robot should fall off the edge at least once"
+assert np.mean(_r[-100:]) > -45, f"after 400 episodes it should mostly reach the goal, but the last 100 returns average {np.mean(_r[-100:]):.1f}"
+_Q2, _r2 = train(episodes=50, seed=3)
+_Q3, _r3 = train(episodes=50, seed=3)
+assert _r2 == _r3, "the same seed should give exactly the same training run"
+```
+
+```python solution
+def train(episodes=500, alpha=0.5, gamma=1.0, epsilon=0.1, seed=0):
+    rng = np.random.default_rng(seed)
+    Q = np.zeros((ROWS, COLS, 4))
+    returns = []
+    for episode in range(episodes):
+        s, total = START, 0
+        for t in range(200):
+            a = choose_action(Q, s, epsilon, rng)
+            s2, r, done = step(s, a)
+            q_update(Q, s, a, r, s2, done, alpha, gamma)
+            total += r
+            s = s2
+            if done:
+                break
+        returns.append(total)
+    return Q, returns
+```
+
+```python run title="Train it and watch the returns"
+Q, returns = train()
+smooth = np.convolve(returns, np.ones(20) / 20, mode="valid")
+plt.plot(returns, alpha=0.3, label="each episode")
+plt.plot(np.arange(19, len(returns)), smooth, label="average of the last 20")
+plt.axhline(-11, linestyle="--", linewidth=1, label="best possible: −11")
+plt.ylim(-150, 0)
+plt.xlabel("episode")
+plt.ylabel("return")
+plt.title("Q-learning on the warehouse floor")
+plt.legend()
+plt.show()
+print(f"average return over the last 100 episodes: {np.mean(returns[-100:]):.1f}")
+```
+
+The returns climb fast, then level off around −30, well below the best possible −11. The robot has learned the route, but ε = 0.1 means one move in ten is still random, and a random move next to the edge is a fall.
+
+---
+
+<Milestone n={5} title="Read the policy: greedy_path()" />
+
+The table is the policy: in each cell, take the action with the highest Q. Follow it from the start, with no randomness, and record every cell you pass through.
+
+```python exercise title="greedy_path(Q, max_steps=50)" hint="s = START; path = [s]. Loop up to max_steps: s, r, done = step(s, int(np.argmax(Q[s]))); path.append(s); stop if done."
+def greedy_path(Q, max_steps=50):
+    # the list of states from START, following the greedy action, until done or max_steps
+    ...
+```
+
+```python tests
+_Q, _ = train(seed=0)
+_p = greedy_path(_Q)
+assert _p[0] == START, "the path should start at START"
+assert _p[-1] == GOAL, f"the trained robot should reach the goal, but the path ends at {_p[-1]}"
+assert len(_p) - 1 == 11, f"Q-learning should find the shortest route (11 moves), got {len(_p) - 1}"
+assert not any(s in EDGE for s in _p), "the greedy path should never touch the edge"
+_stuck = np.zeros((ROWS, COLS, 4)); _stuck[3, 0] = [-9, -9, 0, -9]
+assert len(greedy_path(_stuck, max_steps=5)) == 6, "stop after max_steps moves if the episode never ends"
+```
+
+```python solution
+def greedy_path(Q, max_steps=50):
+    s = START
+    path = [s]
+    for _ in range(max_steps):
+        s, r, done = step(s, int(np.argmax(Q[s])))
+        path.append(s)
+        if done:
+            break
+    return path
+```
+
+```python run autorun title="The learned policy"
+path = greedy_path(Q)
+draw_floor(Q, path, title=f"Greedy route: {len(path) - 1} moves")
+```
+
+Every arrow is the robot's best guess for its cell. The route runs right along the row next to the dock edge: the shortest way there is.
+
+---
+
+<Milestone n={6} title="How safe is it? success_rate()" />
+
+A perfect robot follows that route every time. A real one doesn't: wheels slip, a sensor glitches. Test the policy with some chance `slip` that, on any move, the robot does a random action instead of the greedy one. Count how often it reaches the goal.
+
+Use one generator for the whole test, and for each move: pick the greedy action, then `if rng.random() < slip:` replace it with `int(rng.integers(4))`. Give each trial up to 100 moves.
+
+```python exercise title="success_rate(Q, slip, trials=200, seed=1)" hint="For each trial: s = START; for t in range(100): a = greedy; if rng.random() < slip: a = int(rng.integers(4)); s, r, done = step(s, a); if done: count a success when s == GOAL, then break. Return successes / trials."
+def success_rate(Q, slip, trials=200, seed=1):
+    rng = np.random.default_rng(seed)
+    ...
+```
+
+```python tests
+_Q, _ = train(seed=0)
+assert success_rate(_Q, 0.0) == 1.0, "with no slips, the greedy route should reach the goal every time"
+_s = success_rate(_Q, 0.1)
+assert 0.6 < _s < 0.95, f"with 10% slips, a route along the edge should fail sometimes; got {_s:.0%}"
+assert success_rate(_Q, 0.1) == _s, "the same seed should give the same answer"
+assert success_rate(_Q, 0.3) < _s, "more slipping should mean fewer successes"
+```
+
+```python solution
+def success_rate(Q, slip, trials=200, seed=1):
+    rng = np.random.default_rng(seed)
+    wins = 0
+    for _ in range(trials):
+        s = START
+        for t in range(100):
+            a = int(np.argmax(Q[s]))
+            if rng.random() < slip:
+                a = int(rng.integers(4))
+            s, r, done = step(s, a)
+            if done:
+                wins += s == GOAL
+                break
+    return wins / trials
+```
+
+```python run title="Success rate with slipping wheels"
+for slip in [0.0, 0.05, 0.1, 0.2]:
+    print(f"slip {slip:4.2f}: reaches the goal {success_rate(Q, slip):5.1%} of the time")
+```
+
+With no slips it never fails. At 10% slip it falls off the edge in about one trip in six (82.5% success). Q-learning found the best route for a robot that never makes mistakes. Whether that's the route you want depends on how often yours does.
+
+---
+
+## You built a *learning* robot
+
+You built a world, a learner and a test, with no map and no hand-written route. The robot found the shortest way across the floor by trial, error and a table of numbers, and you measured exactly how risky that way is.
+
+<Recap>
+
+- `step` is the **environment**: states, actions, rewards and the end of an episode.
+- `choose_action` balances **exploring** and **exploiting** with ε-greedy.
+- `q_update` and `train` are **Q-learning**: nudge each guess towards reward plus the best guess from the next state.
+- `greedy_path` reads the **policy** out of the table; `success_rate` checks it under conditions it wasn't trained for.
+
+</Recap>
+
+<Stretch>
+
+- **SARSA.** Change the update to use the action the robot will *actually* take next (chosen with ε-greedy) instead of the best one: target = r + γ Q(s′, a′). Choose `a2` with `choose_action` before updating, then move on with `s, a = s2, a2`. Our version, with seed 0, learns a 15-move route along the far wall, and its success rate at 10% slip rises to 97%. It learned the value of how it really behaves, slips included.
+- Lower ε over time (say, multiply it by 0.99 after each episode). What happens to the late returns, and to the route?
+- Set γ to 0.9. Does the route change? Why might a discounted robot care less about a fall many moves away?
+- Make the goal pay +10 instead of −1, or make the edge cost only −20. When does the robot start taking the risk on purpose?
+
+</Stretch>
+
+### Where you go from here
+
+That's the whole course. You started with a loop: sense, think, act, again and again. You gave robots positions in frames, worked out where an arm's hand is and how to put it somewhere, and closed loops with controllers that push against error. You fought noise with the Kalman filter, found a lost robot with particles, taught it to see with a camera, drew maps with a laser, planned routes, and drove those routes past moving obstacles. Then you met the whole zoo: wheels that steer and slide, arms that carry and grip, legs that balance by falling, rotors and wings that fly. And now robots that learn the parts nobody can write down.
+
+Every robot you'll meet runs some mix of those pieces. Where to take them next:
+
+- **ROS 2**, the Robot Operating System, is the open-source framework most research and many companies use to connect sensors, estimators, planners and controllers. Its official tutorials start from the basics.
+- **Simulators** let you try all of this without breaking anything: Gazebo works hand in hand with ROS 2, MuJoCo is popular for control and RL, and Webots is friendly to start with.
+- **Real hardware** teaches what simulation can't. A small wheeled robot running ROS 2, a palm-sized quadrotor, or a cheap desktop arm with an open-source learning toolkit such as Hugging Face's LeRobot are all good places to start.
+- **Books**, when you want the depth: *Modern Robotics* (Lynch and Park, free online), *Probabilistic Robotics* (Thrun, Burgard and Fox) and *Reinforcement Learning: An Introduction* (Sutton and Barto, free online).
+
+Pick one robot and one thing you want it to do. Then build the loop.

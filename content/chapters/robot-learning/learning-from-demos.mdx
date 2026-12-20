@@ -1,0 +1,220 @@
+## Show, don't *tell*
+
+Try writing a reward for "fold this towel". What counts as folded? How much should a half-fold earn? It's hard to say in numbers, but easy to show: fold one while the robot watches.
+
+That's **imitation learning**: learn a skill from **demonstrations** by an expert, usually a person. The person drives the robot (with a joystick, a VR controller, or a second "leader" arm whose every move the robot copies), and the robot records two things many times a second:
+
+- its **observation**: what it sensed (a camera image, its joint angles, its offset from a line),
+- the expert's **action**: what the expert told the motors to do at that moment.
+
+The simplest way to use those recordings is **behaviour cloning**: treat them as ordinary supervised learning. Given an observation, predict the action the expert took. Then run that prediction as the robot's policy.
+
+<Analogy title="Learning to cook from videos">
+You can learn a lot of recipes by watching someone cook and doing what they did at each moment. It works well until something happens that never happened in the videos: the pan's too hot, you've burnt the onions. The videos never showed how to rescue that, so you're stuck. Keep that in mind: it's exactly where behaviour cloning goes wrong.
+</Analogy>
+
+Most of today's learned skills for robot arms, like grasping odd objects or folding cloth, start from demonstrations like these.
+
+```python setup
+import numpy as np
+
+V, DT = 0.8, 0.05              # forward speed (m/s) and time step (s)
+SCALE = np.array([0.05, 0.1])  # what counts as "similar": 5 cm of offset ~ 0.1 rad of heading
+
+def expert(d, psi):
+    """The expert's steering: turn back towards the line."""
+    return -3.0 * d - 3.0 * psi
+
+def record(starts, seconds, wobble, seed):
+    """Let the expert drive from each (d, psi) start. Returns observations and actions."""
+    rng = np.random.default_rng(seed)
+    obs, acts = [], []
+    for d, psi in starts:
+        for k in range(int(seconds / DT)):
+            omega = expert(d, psi) + rng.normal(0, wobble)   # a slightly unsteady hand
+            obs.append((d, psi))
+            acts.append(omega)
+            d += V * np.sin(psi) * DT
+            psi += omega * DT
+    return np.array(obs), np.array(acts)
+
+def drive(policy, seconds=30, wobble=0.0, seed=0):
+    """Drive along a straight line with a policy(d, psi). Stops if it leaves the 35 cm lane."""
+    rng = np.random.default_rng(seed)
+    d, psi, ds = 0.0, 0.0, []
+    for k in range(int(seconds / DT)):
+        omega = policy(d, psi) + rng.normal(0, wobble)
+        d += V * np.sin(psi) * DT
+        psi += omega * DT
+        ds.append(d)
+        if abs(d) > 0.35:
+            break
+    return np.array(ds)
+```
+
+---
+
+## Copy the *expert*
+
+Here's a robot on an oval track. An expert drove it round twice, staying close to the dashed centre line, and the robot recorded every 0.05 s: how far it was from the line, how far its heading was off, how sharp the bend was, and how fast the expert was turning.
+
+The clone uses the simplest learner there is. Whatever it sees now, it finds the five most similar recorded moments and does the average of what the expert did then. (A neural network would be the usual choice; the lesson is the same.)
+
+<CloneDriver />
+
+Press Drive. On the smooth floor the clone goes lap after lap within a few centimetres of the line. It looks as if it has learned to drive.
+
+The plot underneath shows every recorded moment as a blue dot, placed by its offset from the line and its heading error. They're all packed into a tiny cluster in the middle: the expert never strayed more than about 3 cm or 3°. The orange dot is the clone's situation right now.
+
+So far the floor has been perfectly smooth. Real floors aren't.
+
+---
+
+## Small mistakes *grow*
+
+Here's the same clone on a **bumpy** floor, which adds small random steering errors. Press Drive and watch the bottom plot.
+
+<CloneDriver initialFloor="bumpy" />
+
+The clone leaves the track after about 9 seconds. Shortly before, the orange dot wanders out of the blue cluster, into situations the expert never showed. Out there, the nearest recorded moments are all from the edge of the cluster, where the expert was making tiny corrections. So the clone makes tiny corrections too, far too small for where it really is, and drifts further away.
+
+Switch to the smooth floor, drive, and press **Shove it 30°**: you'll see the same thing faster. A shove almost anywhere on the track sends the clone off within a couple of seconds.
+
+This is called **compounding error**, or **distribution shift**. The clone learned from the states the expert visited. Its own small mistakes take it to states the expert never visited, where its guesses are worse, so it makes bigger mistakes, which take it further from anything it has seen.
+
+<KeyIdea>
+A clone only knows what to do in situations the expert showed it. An expert who never makes mistakes never shows how to *recover*.
+</KeyIdea>
+
+<Quiz
+  question="The expert was excellent and never drifted from the line. Why does that make the clone worse, not better?"
+  options={["Perfect driving is too hard to copy", "The recordings contain no examples of steering back from a mistake", "The clone needs more laps of the same perfect driving", "The bumpy floor confuses its sensors"]}
+  answer={1}
+  feedback={["The clone copies perfect driving fine on the smooth floor.", null, "More laps of perfect driving add more dots to the same tiny cluster. None of them are off the line.", "Its sensors work fine. It just doesn't know what to do with what they say."]}
+  explain="Every recorded moment is near the line, so the clone has never seen what to do when it's 20 cm off. The very first mistake takes it somewhere new."
+/>
+
+<UnderTheHood title="Why errors grow faster than you'd think">
+Suppose the clone picks a different action from the expert with a small probability ε at each step, in the states the expert visits. In supervised learning you'd expect about εT mistakes over T steps. Ross and Bagnell (2010) showed that behaviour cloning can do much worse: once the clone slips into an unfamiliar state it may keep making mistakes for the rest of the episode, so the total cost can grow like $\varepsilon T^2$. Double the length of the task and the expected trouble can quadruple. Methods that train on the clone's own states (DAgger, next step) bring it back down to grow roughly in proportion to T.
+</UnderTheHood>
+
+---
+
+## Teach the *recovery*
+
+The fix is to show the clone what to do when things go wrong. Put the robot off the line on purpose, a bit to one side or turned a bit, and let the expert steer it back. Record those **recovery demonstrations** too.
+
+<CloneDriver initialData="all" />
+
+This clone is trained on **laps + recoveries**. The blue swoops on the track are the 22 recoveries, and the cloud of dots in the plot is now wide. Drive on the bumpy floor: the clone stays on the track, rarely straying more than about 18 cm. Shove it and it comes back to the line within about 3 seconds, because now there's a recorded moment near wherever it lands.
+
+The idea is older than you might think. ALVINN, a neural network that steered a research van at Carnegie Mellon around 1990, learned by watching a person drive and hit exactly this problem. Its creator, Dean Pomerleau, made extra training images by shifting and rotating the camera view, each labelled with the steering that would bring the van back. NVIDIA's 2016 end-to-end driving network did something similar with two extra cameras mounted to the left and right.
+
+<DeepDive title="DAgger: ask the expert about your own mistakes">
+Recovery demos rely on you guessing which mistakes the clone will make. **DAgger** (Dataset Aggregation; Ross, Gordon and Bagnell, 2011) lets the clone show you:
+
+1. Train a clone on the expert's demonstrations.
+2. Let the clone drive. Record the states *it* visits.
+3. Ask the expert to label those states: "here, I would have done this".
+4. Add the labelled states to the data, retrain, and repeat.
+
+After a few rounds, the data covers the states the clone actually ends up in, which removes the compounding-error problem in theory. The catch is step 3: an expert has to label states they didn't drive into themselves, often after the fact, which is slow and awkward for people. Practical variants let the expert take over only when the robot is about to get into trouble, and record those takeovers.
+</DeepDive>
+
+---
+
+## A clone *in code*
+
+Here's the same experiment on a straight lane, in Python. The observation is the offset `d` (metres) and heading error `psi` (radians); the action is the turning speed. Write the clone: find the `k` recorded moments nearest to the current observation and average the expert's actions there.
+
+```python exercise title="clone_action(obs, demo_obs, demo_actions, k=5)" hint="dist = np.sum(((demo_obs - np.asarray(obs)) / SCALE) ** 2, axis=1); nearest = np.argsort(dist)[:k]; return demo_actions[nearest].mean()."
+def clone_action(obs, demo_obs, demo_actions, k=5):
+    # obs: (d, psi) now. demo_obs: an array of recorded (d, psi) rows. demo_actions: what the expert did.
+    # 1. distance from obs to every recorded row, dividing each column by SCALE first
+    # 2. the k smallest distances
+    # 3. the average of the expert's actions at those rows
+    ...
+```
+
+```python tests
+_obs = np.array([[0.0, 0.0], [0.1, 0.0], [0.0, 0.2], [0.3, 0.3]])
+_act = np.array([0.0, -0.3, -0.6, -1.8])
+assert abs(clone_action((0.1, 0.0), _obs, _act, k=1) - (-0.3)) < 1e-9, "with k = 1, an exact match should return that row's action (-0.3)"
+assert abs(clone_action((0.29, 0.31), _obs, _act, k=1) - (-1.8)) < 1e-9, "with k = 1, return the action of the nearest row"
+assert abs(clone_action((0.0, 0.0), _obs, _act, k=3) - (-0.3)) < 1e-9, "with k = 3, average the 3 nearest actions: (0 - 0.3 - 0.6) / 3"
+assert abs(clone_action((0.0, 0.0), np.array([[0.06, 0.0], [0.0, 0.09]]), np.array([1.0, 2.0]), k=1) - 2.0) < 1e-9, "divide each column by SCALE before comparing: 0.09 rad of heading counts as closer than 6 cm of offset"
+```
+
+```python solution
+def clone_action(obs, demo_obs, demo_actions, k=5):
+    dist = np.sum(((demo_obs - np.asarray(obs)) / SCALE) ** 2, axis=1)
+    nearest = np.argsort(dist)[:k]
+    return demo_actions[nearest].mean()
+```
+
+Now record 40 s of clean driving, and 20 short recoveries from random starts up to 30 cm and 0.6 rad (about 34°) off, then send each driver down a bumpy lane.
+
+```python run autorun title="Laps only vs. laps + recoveries, on a bumpy floor"
+import matplotlib.pyplot as plt
+
+lap_obs, lap_act = record([(0.0, 0.0)], 40, 0.15, seed=1)
+rng = np.random.default_rng(2)
+starts = list(zip(rng.uniform(-0.3, 0.3, 20), rng.uniform(-0.6, 0.6, 20)))
+rec_obs, rec_act = record(starts, 3, 0.15, seed=3)
+all_obs, all_act = np.vstack([lap_obs, rec_obs]), np.concatenate([lap_act, rec_act])
+
+runs = {
+    "the expert": drive(expert, wobble=0.8, seed=3),
+    "clone, laps only": drive(lambda d, psi: clone_action((d, psi), lap_obs, lap_act), wobble=0.8, seed=3),
+    "clone, laps + recoveries": drive(lambda d, psi: clone_action((d, psi), all_obs, all_act), wobble=0.8, seed=3),
+}
+for name, ds in runs.items():
+    t = np.arange(len(ds)) * DT
+    plt.plot(t, ds * 100, label=name)
+    print(f"{name:26s} drove {t[-1] + DT:4.1f} s, worst offset {np.abs(ds).max() * 100:3.0f} cm")
+plt.axhline(35, linestyle="--", linewidth=1)
+plt.axhline(-35, linestyle="--", linewidth=1)
+plt.xlabel("time (s)")
+plt.ylabel("offset from the line (cm)")
+plt.title("Same bumpy lane, three drivers (dashed: edge of the lane)")
+plt.legend()
+plt.show()
+```
+
+The laps-only clone leaves the lane after under 10 seconds. The other two stay within about 10 cm for the whole 30 seconds.
+
+---
+
+## The averaging *trap*
+
+There's a second way copying goes wrong, and it bites when experts disagree.
+
+<Quiz
+  question="A box sits in the middle of a corridor. In half the demonstrations the expert went round it on the left, in the other half on the right. A clone is trained to predict the average action for each observation. What does it do when it reaches the box?"
+  options={["Goes round on the left", "Goes round on the right", "Drives straight into the box", "Stops in front of it"]}
+  answer={2}
+  feedback={["Only half the demos say left. The other half pull just as hard the other way.", "Only half the demos say right. The other half pull just as hard the other way.", null, "No demo stopped. The clone has never seen stopping."]}
+  explain="Steer left plus steer right, averaged, is go straight. Both experts were right, but their average is wrong."
+/>
+
+A model trained to minimise squared error predicts the average action, and an average of two good choices can be a bad one. The nearest-neighbour clone above dodges this when its neighbours happen to agree, but not reliably. Modern policies learn the whole spread of what the expert might do and pick one option from it; you'll see how in the next lesson.
+
+<DeepDive title="Action chunks">
+In 2023, Tony Zhao and colleagues built ALOHA, a low-cost two-arm teleoperation rig where a person moves a pair of small "leader" arms and two "follower" arms copy them, and used it to teach fiddly two-handed tasks such as slotting a battery in or putting on a shoe. Their policy, ACT (Action Chunking with Transformers), predicts a short **chunk** of upcoming actions at once instead of one action per step. Committing to a chunk means fewer separate decisions per task, so fewer chances for small errors to compound, and it copes better with the pauses and hesitations in human demonstrations. Predicting chunks is now common in learned manipulation policies.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Imitation learning** learns from **demonstrations**: recorded pairs of observation and expert action.
+- **Behaviour cloning** treats them as supervised learning: predict the expert's action from the observation.
+- Small mistakes take the clone to states the expert never showed, where it does worse: **compounding error** (distribution shift).
+- **Recovery demonstrations**, or **DAgger**, fill in those states.
+- Averaging disagreeing demos can produce an action no expert would take.
+
+</Recap>
+
+Next: how today's robots combine simulation, huge datasets and models that read and see.

@@ -1,0 +1,223 @@
+## Rules you can't *write*
+
+So far in this course, people wrote the robot's "think" step. A controller that pushes against the error. A filter that blends a prediction with a measurement. A planner that searches a map. The cascaded loops that keep a quadrotor level. Each is a rule someone worked out and typed in.
+
+Some skills resist that. Try writing down the rules for a four-legged robot trotting over loose gravel, or for a robot arm folding a T-shirt. You can walk on gravel and fold a shirt, but you can't say exactly how.
+
+**Reinforcement learning** (RL) takes another route. You don't tell the robot what to do. You let it try things and give it a score for how each try went. Over many tries, it learns which actions lead to good scores.
+
+<Analogy title="Training a dog">
+You can't explain "sit" to a dog. You wait until it sits, then give it a treat. After enough treats, it sits when you ask. The treat is the reward, and the dog works out for itself which behaviour earns it.
+</Analogy>
+
+This chapter starts small: a robot on a warehouse floor that has to find its charger.
+
+```python setup
+MAP = [
+    "......G",
+    ".##.P..",
+    "....#..",
+    ".P#...P",
+    "S...P..",
+]   # S start, G charger, P pit, # shelf, . floor
+ROWS, COLS = 5, 7
+START = (4, 0)     # (row, column), row 0 is the top
+MOVES = {"up": (-1, 0), "right": (0, 1), "down": (1, 0), "left": (0, -1)}
+
+def step(state, action):
+    """One move. Returns (next_state, reward, done)."""
+    row, col = state
+    dr, dc = MOVES[action]
+    r, c = row + dr, col + dc
+    if not (0 <= r < ROWS and 0 <= c < COLS) or MAP[r][c] == "#":
+        return state, -1, False          # bumped into a shelf or the edge: stay put
+    if MAP[r][c] == "G":
+        return (r, c), 10, True          # charged: episode over
+    if MAP[r][c] == "P":
+        return (r, c), -10, True         # fell in a pit: episode over
+    return (r, c), -1, False             # an ordinary move costs battery
+```
+
+---
+
+## State, action, *reward*
+
+Here's the robot's world: a grid of floor cells, shelves it can't drive through, a few open pits (say, loading bays with no ramp) and a charger. Drive it yourself.
+
+<RewardWalk />
+
+Every RL problem has the same parts, and you've used all of them:
+
+- The **state** is the robot's situation. Here, the cell it's in.
+- An **action** is a move it can choose: up, down, left or right.
+- The **reward** is a number the world hands back after each move.
+- An **episode** is one run from the start until it ends: charged, in a pit, or battery flat.
+- The **return** is the total reward collected in an episode.
+
+<Quiz
+  question="You drive straight up, then right along the top row to the charger: 9 ordinary moves, then the move onto the charger. What's your return?"
+  options={["10", "1", "−9", "19"]}
+  answer={1}
+  feedback={["That counts the charger but forgets the battery cost of the other 9 moves.", null, "That's the 9 ordinary moves without the charger's +10.", "Ordinary moves cost 1 each, they don't pay."]}
+  explain="Nine moves at −1 each, then +10 for the charger: −9 + 10 = 1."
+/>
+
+---
+
+## A *policy*
+
+The robot's rule for choosing actions is its **policy**: for every state, which action to take. On a grid you can draw a policy as one arrow per cell.
+
+It's the sense–think–act loop from the very first chapter, with one new wire. Sense the state, think (the policy picks an action), act, and the world hands back a reward along with the next state. The goal of RL is the policy that earns the highest return.
+
+Here's that loop in Python. The hidden setup defines `step(state, action)`, which returns the next state, the reward and whether the episode is over. This policy drives up to the top row, then right.
+
+```python run title="One episode with a simple policy"
+def policy(state):
+    row, col = state
+    if row > 0:
+        return "up"
+    return "right"
+
+state = START
+rewards = []
+for t in range(30):                              # the battery lasts 30 moves
+    action = policy(state)                       # think
+    state, reward, done = step(state, action)    # act, and the world answers
+    rewards.append(reward)
+    if done:
+        break
+
+print("rewards:", rewards)
+print("return:", sum(rewards))
+```
+
+Now make it go right first: change the test to `if col < 6: return "right"` and the other branch to `"up"`. It drives along the bottom row and into the pit, for a return of −13.
+
+<UnderTheHood title="Agent and environment">
+RL splits the world in two. The **agent** is the learner: the robot's policy. The **environment** is everything else: the floor, the physics, the reward rules. Each time step the agent sends an action, and the environment sends back the next state and a reward. An episode is the sequence $s_0, a_0, r_0, s_1, a_1, r_1, \dots$ (some books number the first reward $r_1$). The agent can't tell whether the environment is a simulator or the real world, which is why simulators matter so much (lesson 4).
+</UnderTheHood>
+
+---
+
+## Sooner is *better*
+
+Is +10 now worth the same as +10 a hundred moves from now? Usually not. A reward far in the future is less certain (the battery might die, someone might move a shelf). And a robot that's in no hurry might wander for ever.
+
+So RL **discounts** future rewards. Pick a number γ (gamma) between 0 and 1. The first reward counts in full, the next is multiplied by γ, the one after by γ², and so on. The **discounted return** is
+
+$$
+G = r_0 + \gamma\, r_1 + \gamma^2 r_2 + \gamma^3 r_3 + \dots
+$$
+
+With γ = 0.9, a reward that comes 10 moves later counts for 0.9¹⁰ ≈ 0.35 of its face value. With γ = 0.99 it still counts for about 0.90.
+
+<Predict
+  question="On the up-then-right route, the charger's +10 comes after 9 other moves. With γ = 0.9, how much does it add to the discounted return?"
+  min={0}
+  max={10}
+  step={0.1}
+  answer={3.9}
+  tolerance={0.4}
+  explain="It's multiplied by 0.9 nine times: 10 × 0.9⁹ ≈ 3.87. Far-off rewards shrink fast."
+/>
+
+<RewardWalk gamma={0.9} />
+
+Drive that route and watch the multipliers shrink along the tape. The discounted return comes out at −2.25: the nine −1s add up to about −6.13, and the charger adds 3.87.
+
+```python exercise title="discounted_return(rewards, gamma)" hint="Loop with enumerate(rewards): add gamma ** t * reward to a running total."
+def discounted_return(rewards, gamma):
+    # rewards[0] counts in full, rewards[1] is multiplied by gamma, rewards[2] by gamma**2, ...
+    ...
+```
+
+```python tests
+assert discounted_return([1, 1, 1], 1.0) == 3, "with gamma = 1 nothing is discounted: 1 + 1 + 1 = 3"
+assert abs(discounted_return([0, 0, 10], 0.9) - 8.1) < 1e-9, "a 10 that comes two moves later counts 10 × 0.9² = 8.1"
+assert abs(discounted_return([-1] * 9 + [10], 0.9) - (-2.2516)) < 1e-3, "the up-then-right episode should give about -2.25"
+assert discounted_return([], 0.9) == 0, "an empty episode has a return of 0"
+```
+
+```python solution
+def discounted_return(rewards, gamma):
+    total = 0.0
+    for t, reward in enumerate(rewards):
+        total += gamma ** t * reward
+    return total
+```
+
+<DeepDive title="Why discount at all?">
+Three reasons. **Uncertainty**: the further ahead, the less sure the reward is. **Urgency**: with γ < 1 the same reward sooner is worth more, so the robot prefers short routes even when moves are free. **Finiteness**: a task that never ends can pile up an infinite sum of rewards, and then every policy looks equally good. With γ < 1 and rewards no bigger than $R_{max}$, the return is at most $R_{max} / (1 - \gamma)$.
+
+A rough rule: the robot looks about $1/(1-\gamma)$ steps ahead, so γ = 0.9 plans over about 10 moves and γ = 0.99 over about 100. Some tasks use the average reward per step instead of discounting. Sutton and Barto's *Reinforcement Learning: An Introduction* (2nd edition, 2018, free online) covers both.
+</DeepDive>
+
+---
+
+## How good is a *place*?
+
+If you knew the best return you could get from every cell, choosing a move would be easy: step towards the neighbour with the best prospects. That number is the cell's **value**: the discounted return the robot can expect from there, if it acts as well as possible from then on.
+
+Here are the values for this floor, with the same rewards and γ = 0.9. Each arrow points along the best move from that cell. Together the arrows are the best policy; the bold ones mark the route it takes from the start.
+
+<RewardDesigner />
+
+The value of the start is −2.25, the same number your episode scored. Change a reward and every value and arrow updates. Tap cells to put a new pit or shelf in the way and watch the route bend round it.
+
+Values fall as you move away from the charger: each extra move costs 1 and pushes the +10 one step further into the future. Cells next to a pit aren't worse, because this robot never slips. It only falls in if it chooses to.
+
+<UnderTheHood title="Value iteration">
+The values come from one equation. A cell's value is the best, over the four moves, of the reward for that move plus γ times the value of the cell you land in (zero if the move ends the episode):
+
+$$
+V(s) = \max_a \big[\, r(s, a) + \gamma\, V(s') \big]
+$$
+
+Start with every value at 0, apply this to every cell, and repeat until nothing changes. That's **value iteration**, and it's what this visual runs. With the sensible rewards it settles after 10 sweeps: each sweep carries news of the charger one cell further. The equation is the **Bellman equation**, after Richard Bellman, who studied it in the 1950s.
+
+Value iteration needs the rules of the world: where every move leads and what it pays. In the next lesson the robot has to manage without them.
+</UnderTheHood>
+
+---
+
+## You get what you *reward*
+
+Rewards are all the robot learns from. It will find whatever behaviour scores best, whether or not that's what you meant. Try the presets.
+
+<RewardDesigner presets />
+
+- **Steps cost 3.** Every move now costs 3. From the start, the long trip to the charger costs so much that ending it in the pit two moves away scores better (−12 against about −14.5). The robot drives into the pit.
+- **Paid to move.** Someone rewarded the robot +2 per move, to get it going. Now driving pays for ever, and reaching the charger would end the pay. It drives into the corner and pushes against the wall, earning +2 a move for ever.
+
+Neither robot is broken. Each found the best policy for the rewards it was given. The mistake was in the rewards.
+
+<Quiz
+  question="A cleaning robot gets +1 every time its camera sees it pick up a piece of dirt. What might it learn that you didn't want?"
+  options={["To clean faster", "To tip dirt out and pick it up again", "To stop cleaning"]}
+  answer={1}
+  feedback={["That's the hope, but it isn't the only way to score.", null, "Stopping scores 0. There's a way to score much more."]}
+  explain="Tipping out and re-collecting the same dirt earns reward without the floor getting any cleaner. The reward measured dirt picked up, not a clean floor."
+/>
+
+<DeepDive title="Specification gaming">
+Real learners do this all the time. In 2016, OpenAI trained an agent on a boat-racing game, CoastRunners, rewarding it for the points you score by hitting targets along the course. It found a lagoon where it could circle and hit the same targets over and over, catching fire and never finishing the race, and still outscored human players. DeepMind researchers keep a public list of such cases under the name **specification gaming** (Krakovna and colleagues, 2020).
+
+The usual fixes: reward the outcome you want (a clean floor) rather than a proxy (dirt collected); penalise side effects; or learn the reward from people, by watching demonstrations or asking which of two behaviours they prefer. Adding small extra rewards to guide learning is called **reward shaping**. It's safe when the extra reward is the change in some "potential" between the old state and the new one (Ng, Harada and Russell, 1999). Other shaping can change which policy is best, exactly as "Paid to move" did.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Reinforcement learning**: the robot tries actions and learns from a **reward**, not from hand-written rules.
+- **State**, **action**, **reward**, **episode** and **return** describe every RL problem.
+- A **policy** picks an action for each state. RL looks for the policy with the highest return.
+- The **discount** γ makes sooner rewards count more. A state's **value** is the best discounted return from there.
+- The robot optimises exactly what you reward, which isn't always what you meant.
+
+</Recap>
+
+Next: learning those values by trial and error, without knowing the rules of the world.

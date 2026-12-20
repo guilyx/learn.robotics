@@ -1,0 +1,204 @@
+## The same *loop*
+
+Everything in this course fits in one loop. Sense: lidar, cameras, encoders. Think: filters that estimate where you are, planners that find a route, controllers that follow it. Act: wheels, joints, propellers.
+
+Learning doesn't replace the loop. It replaces what's in the think box, and sometimes only part of it.
+
+<ThinkSwitcher />
+
+Switch between the three. The robot still senses and acts the same way. What changes is what goes into the think step, what comes out, and where the rules came from: written by an engineer, learned from reward, or learned from huge amounts of data.
+
+<KeyIdea>
+A learning robot runs the same sense–think–act loop. Only the *think* step is learned.
+</KeyIdea>
+
+Notice what usually stays hand-written, even in the learned versions: the low-level loops that turn "joint to 40°" into motor current, the state estimation, and the safety limits. Learned policies sit on top of the rest of this course, not instead of it.
+
+```python setup
+import numpy as np
+
+DOCK = 2.5      # m from the start to the mark
+V0 = 2.0        # m/s cruising speed
+A_MOTOR = 6.0   # m/s², hardest the motors can brake
+G = 9.81
+SHELF = 0.12    # a shelf 12 cm past the mark
+CREEP = 0.25    # m/s, the slow shuffle onto the mark after stopping
+TOL = 0.02      # within 2 cm counts as on the mark
+
+def dock_time(b, grip):
+    """Brake hard when the dock is b metres away. Returns the time to dock, or inf after a crash."""
+    a = min(A_MOTOR, grip * G)                  # grip limits how hard you can brake
+    err = (DOCK - b + V0**2 / (2 * a)) - DOCK   # where it stops, relative to the mark
+    if err > SHELF:
+        return float("inf")                     # hit the shelf
+    t = (DOCK - b) / V0 + V0 / a
+    if abs(err) > TOL:
+        t += abs(err) / CREEP                   # shuffle onto the mark
+    return t
+
+CANDIDATES = np.round(np.arange(0.10, 1.205, 0.01), 2)   # every b to try: 0.10, 0.11, ..., 1.20 m
+SIM_FLOOR = [0.8]
+RANDOM_FLOORS = list(np.round(np.random.default_rng(1).uniform(0.3, 0.9, size=10), 2))
+REAL_FLOOR = 0.4
+```
+
+---
+
+## Practice in *simulation*
+
+Reinforcement learning needs a lot of tries: often millions. A real robot can't afford that. It's slow, it wears out, it breaks when it falls, and someone has to put it back at the start after every episode.
+
+A **simulator** has none of those problems. It can run thousands of copies of a robot at once, faster than real time, and a fall costs nothing. So most RL for robots happens in simulation, and the trained policy is then copied onto the real robot. That step is called **sim-to-real** transfer.
+
+It works better than you might expect. Four-legged robots trained this way walk and recover from slips over rough ground outdoors. In 2023 a racing drone called Swift, trained with RL mostly in simulation, beat human champion pilots in head-to-head races (Kaufmann and colleagues, *Nature*).
+
+The catch is the **reality gap**: no simulator is exactly right. Friction, motor delays, the weight of a payload, sensor noise and the way a camera sees the world are all a little different on the real robot, and a policy can learn to rely on the simulator's quirks.
+
+<Quiz
+  question="A policy for a robot arm was trained in a simulator where its motors respond instantly. On the real arm, the motors take 20 ms to respond. What's the most likely result?"
+  options={["It works the same, 20 ms is tiny", "It's late on every correction, so it can overshoot or oscillate", "It learns to fix the delay by itself, on the real arm"]}
+  answer={1}
+  feedback={["For a fast feedback loop 20 ms can be several loop cycles. Remember what a slow loop did to the line follower in the first chapter.", null, "A trained policy doesn't keep learning once it's deployed, unless you build that in."]}
+  explain="Every correction arrives late. The policy never experienced delay, so it never learned to allow for it. That's the reality gap: the simulator left something out that mattered."
+/>
+
+---
+
+## Randomise the *world*
+
+One way across the reality gap: don't train in one simulated world, train in many. Change the friction, the masses, the motor delays, the lighting, a little differently every episode. A policy that works in all of them has to be robust, and the real world, with luck, looks like one more variation. This is **domain randomisation**.
+
+Here's a toy version. A delivery robot drives at 2 m/s towards a dock with a shelf 12 cm beyond it. Its whole policy is one number, learned in simulation: brake when the dock is closer than *b* metres. How hard it can brake depends on the floor's **grip** (its friction coefficient).
+
+<Predict
+  question="Trained on one simulated floor, the robot learned to brake when the dock is 0.35 m away. On the real floor it needs 0.51 m to stop. How far past the dock does it end up?"
+  min={0}
+  max={40}
+  step={1}
+  unit=" cm"
+  answer={16}
+  tolerance={2}
+  explain="It starts braking 0.35 m out and slides 0.51 m, so it stops 16 cm past the dock. The shelf is only 12 cm past it: crash."
+/>
+
+<GripRandomizer />
+
+Press Run both. Trained on the one simulated floor (grip 0.8), it learns to brake 0.35 m out, close to the 0.33 m that floor needs, and docks in 1.41 s. On the real floor (grip 0.4) it hits the shelf. Now train on 10 random floors with grip between 0.3 and 0.9. It learns to brake at 0.52 m. That's 0.66 s slower in the simulator, but it docks on the real floor.
+
+Slide the real floor's grip down. The one-floor policy crashes on any floor with grip below 0.44. The randomised one holds out until 0.32, the slipperiest floor it practised on, and no further. Randomisation only covers the range you randomise.
+
+```python exercise title="train(floors)" hint="For each b in CANDIDATES, compute np.mean([dock_time(b, g) for g in floors]). Keep the b with the smallest mean (a crash gives inf, so it never wins)."
+def train(floors):
+    # try every braking distance b in CANDIDATES on every floor in `floors`
+    # return the b with the shortest average dock time
+    ...
+```
+
+```python tests
+assert abs(train(SIM_FLOOR) - 0.35) < 1e-9, f"trained on the single floor (grip 0.8) you should get b = 0.35 m, got {train(SIM_FLOOR)}"
+assert abs(train(RANDOM_FLOORS) - 0.52) < 1e-9, f"trained on the 10 random floors you should get b = 0.52 m, got {train(RANDOM_FLOORS)}"
+assert dock_time(train(SIM_FLOOR), REAL_FLOOR) == float("inf"), "the single-floor policy should crash on the real floor"
+assert dock_time(train(RANDOM_FLOORS), REAL_FLOOR) < 2, "the randomised policy should dock on the real floor"
+```
+
+```python solution
+def train(floors):
+    best_b, best_t = None, float("inf")
+    for b in CANDIDATES:
+        t = np.mean([dock_time(b, g) for g in floors])
+        if t < best_t:
+            best_b, best_t = b, t
+    return best_b
+```
+
+<UnderTheHood title="Where domain randomisation comes from">
+Tobin and colleagues (2017) trained an object detector only on simulated images with wildly random colours, textures and lighting, and it worked on real camera images. OpenAI's robot hand (2018 to 2019) learned to turn a cube, and later a Rubik's cube, in its fingers entirely in simulation, randomising masses, friction, sizes and delays; the 2019 version widened the randomisation automatically whenever the policy got good at the current range. The price is the one you saw above: a policy that must work everywhere is more cautious than one tuned for a single world. Another common trick is to measure the real robot carefully and fit the simulator to it (**system identification**), often with a learned model of the parts that are hardest to simulate, such as the motors.
+</UnderTheHood>
+
+---
+
+## Learning from *many robots*
+
+Language models got good by training on a huge slice of the internet. Robots have no internet of actions: every demonstration has to be recorded on a real robot by a person. So each lab's dataset was small, and only fitted its own robot.
+
+In 2023, the **Open X-Embodiment** collaboration pooled demonstration datasets from many labs around the world, covering more than 20 kinds of robot, into one shared dataset. Models trained on the pooled data often did better on a lab's own robot than a model trained only on that lab's data. Practice on other bodies helped.
+
+That only works if the model can make sense of data from very different robots: different cameras, different arms, different numbers of joints. Which leads to bigger, more general models.
+
+<Quiz
+  question="Why might demonstrations recorded on someone else's robot arm help yours?"
+  options={["They can't: every robot needs its own data", "Many skills look similar from the camera, whatever arm does them, so the model learns what's common", "Because the other robot's motors are better"]}
+  answer={1}
+  feedback={["The Open X-Embodiment results suggest otherwise: pooled data often helped.", null, "The model never touches the other robot's motors. It only learns from what was recorded."]}
+  explain="Opening a drawer or picking up a cup looks much the same through a camera, whichever arm does it. A model trained across many robots can learn those shared patterns, then adapt them to each body."
+/>
+
+---
+
+## Models that see, read and *act*
+
+A **vision-language model** is a neural network trained on enormous numbers of images and text from the web. It can describe a photo or answer questions about it. A **vision-language-action model** (VLA) goes one step further: it takes a camera image and an instruction in words, and outputs robot actions.
+
+- **RT-2** (Google DeepMind, 2023) took a vision-language model and trained it further on robot demonstrations, writing each action as a short string of numbers, the same way it writes text. Because it started from web knowledge, it could follow instructions about things no robot demonstration had covered. In one of the paper's examples, asked to pick up "the extinct animal" from a table of objects, it picked up a toy dinosaur.
+- **π0** (pi-zero, Physical Intelligence, 2024) also starts from a pre-trained vision-language model, and adds a separate part that produces smooth, continuous motion: short chunks of upcoming actions for the arm and gripper. It was trained on demonstrations from several different robots and shown doing long tasks such as folding laundry.
+
+Here's the loop from the start of this lesson again, with a VLA in the think box. Image and instruction in, a short chunk of motions out, and an ordinary controller underneath that makes the joints follow them.
+
+<ThinkSwitcher initial="vla" />
+
+<DeepDive title="How a VLA is put together">
+A typical VLA has three parts. A **vision encoder** turns each camera image into a set of vectors (often a model pre-trained on image–text pairs). A **language model backbone** reads those together with the instruction's words and the robot's joint state. An **action head** turns the backbone's output into actions. RT-2 used the language model's own vocabulary as the action head: each joint or gripper command was split into 256 bins, each bin written as a token. π0 instead attaches a smaller "action expert" network trained with **flow matching**, a close relative of diffusion (next step), which produces continuous action chunks and suits high-rate, dexterous control. Many VLAs run their big backbone only a few times a second and rely on action chunks and fast low-level controllers to keep the motion smooth in between.
+</DeepDive>
+
+---
+
+## Many right *answers*
+
+Remember the averaging trap from the last lesson: when demonstrations go round a box on both sides, a model that predicts the average action drives into the box. Robot data is full of this. There are many good ways to grasp a mug.
+
+A **diffusion policy** (Chi and colleagues, 2023) avoids it. Instead of predicting one action, it learns to turn random noise into a plausible action sequence, a little at a time. Start from a random path, remove some noise, look again, remove some more. Early on, the guess is blurry and sits near the average. As the noise shrinks, the path commits to one of the ways the demonstrators actually did it.
+
+<DenoiseModes />
+
+Average the demos first: the path runs straight into the box. Then switch to diffusion and sample a few paths. Each one starts as violet noise and settles on one side or the other. None of them goes through the box, because none of the demonstrations did.
+
+<UnderTheHood title="What's really denoising here">
+A real diffusion policy trains a neural network to predict the noise in a noisy action sequence, given the robot's current observation, then runs that network for 10 to 100 steps to turn pure noise into actions. With only ten demonstrations and no observations, you don't need a network: the best possible denoiser is a weighted average of the demonstrations, with each one weighted by how close it is to the current noisy path. When the noise is large, all weights are about equal (that's the average path); as it shrinks, the nearest demonstration takes over. This visual runs exactly that, for 31 noise levels from 2 m down to 5 mm. It always ends on one of the ten demos; a trained network on lots of data would also produce new paths in between.
+</UnderTheHood>
+
+---
+
+## What's still *hard*
+
+These models are impressive, and the field moves fast. It's also worth being clear about what isn't solved.
+
+- **Data.** Robot demonstrations are slow and expensive to collect, and there's no web-sized store of them.
+- **Reliability.** A pick that works 99% of the time fails 100 times in a 10,000-pick day. Factories need far better than that, and learned policies can fail in ways that are hard to predict.
+- **Safety and testing.** You can prove things about a PID loop or check a planner's route. It's much harder to know what a large network will do in a situation nobody tested.
+- **Speed and cost.** Big models need powerful computers, and run at a few decisions a second rather than hundreds.
+
+So real robots today mix both. Learned parts handle perception and the skills that are hard to write down; hand-written estimation, control and safety layers keep everything stable and inside its limits.
+
+<Quiz
+  question="A VLA running on a robot arm outputs 'move the gripper 2 cm to the left' a few times a second. What usually turns that into motor currents, hundreds of times a second?"
+  options={["The VLA itself", "Hand-written low-level controllers, like the feedback loops from earlier in the course", "Nothing: the motors read the command directly"]}
+  answer={1}
+  feedback={["It's far too slow and too big to run that fast.", null, "Something still has to work out how hard to drive each motor to get there, and correct when it doesn't."]}
+  explain="The learned model decides what to do; classic feedback controllers make the joints actually do it. Learning sits on top of control, not instead of it."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A learned policy is the same **sense–think–act** loop with a learned think step.
+- RL is mostly done in **simulation**, then transferred: **sim-to-real**. The **reality gap** is what the simulator gets wrong.
+- **Domain randomisation** trains across many simulated worlds so the real one is one more variation, at the cost of some caution.
+- Pooling data from many robots (**Open X-Embodiment**) and starting from web-trained models gives **vision-language-action** models such as RT-2 and π0.
+- **Diffusion policies** learn the whole spread of what demonstrators did, so they don't average two good choices into a bad one.
+
+</Recap>
+
+Next: the project. You'll train a Q-learning robot to cross a warehouse floor without driving off the loading dock.
