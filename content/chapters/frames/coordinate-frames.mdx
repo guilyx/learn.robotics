@@ -1,0 +1,144 @@
+## Ahead of *what*?
+
+Ask a robot where the cup is and it might say "4 m ahead of me, a bit to the left". Ask the building's floor plan and it says "x = 5.6 m, y = 3.2 m, measured from the corner by the door". Both are right. They describe the same cup from two different places.
+
+A position is a pair of numbers, and the numbers only mean something once you say where you measured from and in which directions. That "from where, and which way" is called a **coordinate frame**, or a **frame** for short. It has two parts:
+
+- an **origin**: the point you measure from,
+- **axes**: the directions you measure along (x and y, on a flat floor).
+
+<KeyIdea>
+A position means nothing until you say which *frame* it's in.
+</KeyIdea>
+
+<Analogy title="Directions vs. an address">
+"Second door on your left" only works if you stand where the speaker stands, facing the same way. A street address works from anywhere in town. Robots use both kinds: positions relative to themselves, and positions on a shared map.
+</Analogy>
+
+---
+
+## The world and the *robot*
+
+Most mobile robots use at least two frames:
+
+- The **world frame** is fixed to the room. Its origin might be a corner of the floor. It never moves.
+- The **robot frame** (also called the **body frame**) is fixed to the robot. Its origin is the robot's centre and its x axis points the way the robot faces. It goes wherever the robot goes.
+
+<FramesInRoom />
+
+Drag the robot around and turn it. The cup's world coordinates stay at (5.6, 3.2) whatever you do. Its coordinates in the robot frame change with every move, because they're measured from the robot.
+
+The dashed lines show how each pair of numbers is measured. In the robot frame you go along the robot's red x axis, then along its green y axis. Switch to the world frame and you go along the floor from the corner instead.
+
+<UnderTheHood title="Frames in real robot code">
+Robot software never passes around a bare position. In ROS, the most common robot framework, every message that holds a position carries a `header.frame_id` naming the frame its numbers are in: `"map"` for the world, `"base_link"` for the robot's body, `"laser"` for the lidar, and so on. A lidar scan stamped `"laser"` and a goal stamped `"map"` can't be compared until one of them is converted into the other's frame. Converting is what the rest of this chapter is about.
+</UnderTheHood>
+
+---
+
+## Which way is *forward*?
+
+Frames need agreed directions, or two programs will disagree about the same cup. Almost every robot uses this convention (ROS writes it down in a document called REP 103):
+
+- **x** points forward,
+- **y** points to the robot's left,
+- **z** points up (you'll need it for arms and drones).
+
+Angles grow counter-clockwise seen from above, turning from x towards y. A frame laid out like this is **right-handed**: curl the fingers of your right hand from x towards y and your thumb points along z. Drawings everywhere use the same colours: x red, y green, z blue.
+
+<Quiz
+  question="A robot uses x forward, y left. A ball is 2 m in front of it and 1 m to its right. Where is the ball in the robot frame?"
+  options={["(2, 1)", "(2, −1)", "(1, 2)", "(−1, 2)"]}
+  answer={1}
+  feedback={["y points left, so a point on the right has a negative y.", null, "x comes first, and x is forward: the 2 m belongs there.", "That swaps the numbers and flips one. x is forward (2 m), y is left (−1 m)."]}
+  explain="Forward is x, so x = 2. Right is the negative y direction, so y = −1."
+/>
+
+<UnderTheHood title="Screens use a different frame">
+Screens and images put the origin at the top-left corner, with x to the right and y **down**. That's a mirror image of the frames above, so code that draws a robot on screen has to flip y. Every visual in this course does it: world y up becomes screen y down. Forget the flip and your robots turn the wrong way. Cameras have their own convention too: ROS calls it the **optical frame**, with z pointing out of the lens, x to the right and y down.
+</UnderTheHood>
+
+---
+
+## Only *sliding*
+
+The easy case first. If the robot faces the same way as the world's x axis, its frame is the world frame slid over to the robot's position. Converting is subtraction.
+
+A robot at (1, 2) and a cup at (3, 2.5): the cup is 3 − 1 = 2 m ahead and 2.5 − 2 = 0.5 m to the left. In the robot frame it's at (2, 0.5).
+
+```python run title="Sliding past a cup"
+cup = (5.6, 3.2)                 # the cup, in the world frame (metres)
+
+for robot_x in [1.0, 3.0, 5.0, 7.0]:
+    robot = (robot_x, 2.0)       # the robot slides along, facing along world x
+    ahead = cup[0] - robot[0]
+    left = cup[1] - robot[1]
+    print(f"robot at {robot}: cup at ({ahead:+.1f}, {left:+.1f}) in the robot frame")
+```
+
+The cup never moves, but in the robot frame its x shrinks from 4.6 m to 0.6 m and then goes negative: once the robot drives past, the cup is behind it.
+
+```python exercise title="to_robot(cx, cy, rx, ry)" hint="Subtract the robot's position from the cup's: return (cx - rx, cy - ry)."
+def to_robot(cx, cy, rx, ry):
+    # The cup is at (cx, cy) and the robot at (rx, ry), both in the world frame.
+    # The robot faces along world x (it hasn't turned).
+    # Return the cup's (x, y) in the robot frame.
+    ...
+```
+
+```python tests
+x, y = to_robot(3, 2.5, 1, 2)
+assert abs(x - 2) < 1e-9 and abs(y - 0.5) < 1e-9, "robot at (1, 2), cup at (3, 2.5): expected (2, 0.5)"
+x, y = to_robot(4, 4, 4, 4)
+assert abs(x) < 1e-9 and abs(y) < 1e-9, "a cup at the robot's own centre is at (0, 0) in the robot frame"
+x, y = to_robot(0.5, 1, 2, 3)
+assert x < 0 and y < 0, "a cup behind the robot and to its right should have negative x and negative y"
+assert abs(x + 1.5) < 1e-9 and abs(y + 2) < 1e-9, "robot at (2, 3), cup at (0.5, 1): expected (-1.5, -2)"
+```
+
+```python solution
+def to_robot(cx, cy, rx, ry):
+    return (cx - rx, cy - ry)
+```
+
+---
+
+## Now *turn*
+
+Subtraction works while the robot faces along the world's x axis. Try it on a robot that has turned.
+
+<Predict
+  question="A robot at (1, 1) has turned to face 90°, along the world's y axis. A cup sits at (1, 4). How far ahead of the robot is the cup? (That's its x in the robot frame.)"
+  min={-4}
+  max={4}
+  step={0.5}
+  unit=" m"
+  answer={3}
+  tolerance={0.25}
+  explain="The cup is 3 m along world y, and world y is exactly where the robot is facing. So it's 3 m straight ahead: (3, 0) in the robot frame."
+/>
+
+Plain subtraction gives (1 − 1, 4 − 1) = (0, 3): "0 m ahead, 3 m to the left". That's wrong. The robot is looking straight at the cup.
+
+Subtraction measures the offset along the *world's* axes. The robot measures along its own axes, and those have turned by 90°. To get the robot's numbers you have to turn the offset the other way, by −90°. Turning points and frames is called **rotation**, and it's the next lesson.
+
+<DeepDive title="Points and vectors">
+Moving the origin changes a point's coordinates, but not a direction's. "1 m/s forward" means the same thing wherever the robot is; it only changes if the axes turn. That's the difference between a **point** (a location, which depends on the origin and the axes) and a **vector** (a direction with a length, such as a velocity or an offset, which depends only on the axes).
+
+Subtracting two points gives a vector. That's why the cup's offset above didn't care where the origin was, only which way the axes pointed, and why fixing it needs a rotation and nothing else. In lesson 3 you'll give points and vectors different labels, so one matrix can move points while leaving directions alone.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **frame** is an origin plus axes. A position only means something in a frame.
+- The **world frame** is fixed to the room. The **robot frame** rides on the robot: x forward, y left.
+- Robot frames are **right-handed**, with x drawn red and y green.
+- If the robot hasn't turned, robot coordinates = world coordinates − robot position. Once it turns, you need a rotation too.
+
+</Recap>
+
+Next: how to turn points and frames, with a small grid of four numbers.

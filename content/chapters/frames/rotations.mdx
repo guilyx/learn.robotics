@@ -1,0 +1,202 @@
+## Where the axes *land*
+
+Last lesson ended with a robot that had turned, and plain subtraction gave the wrong answer. To fix it you need to know what turning does to a frame.
+
+Take a frame and turn it counter-clockwise by an angle θ about its origin. Its x axis used to point along (1, 0). Now it points along
+
+$$
+(\cos\theta,\ \sin\theta)
+$$
+
+Its y axis is always a quarter turn further round, so it now points along
+
+$$
+(-\sin\theta,\ \cos\theta)
+$$
+
+At 30°, for example, the x axis lands on (0.87, 0.50) and the y axis on (−0.50, 0.87). Both tips stay exactly 1 unit from the origin, on a circle of radius 1.
+
+<Quiz
+  question="You turn a frame 90° counter-clockwise. Its y axis started out pointing at (0, 1). Where does it point now?"
+  options={["(0, 1)", "(1, 0)", "(−1, 0)", "(0, −1)"]}
+  answer={2}
+  feedback={["That's where it started. A 90° turn moves it.", "That's a clockwise turn. Counter-clockwise from straight up is towards the left.", null, "That's a half turn, 180°."]}
+  explain="Pointing up, a quarter turn counter-clockwise points left: (−1, 0). The formula agrees: (−sin 90°, cos 90°) = (−1, 0)."
+/>
+
+---
+
+## Points *ride along*
+
+Any point in a frame is a recipe: "go this far along x, then this far along y". The point p = (1.2, 0.8) means 1.2 m along the x axis, then 0.8 m along the y axis.
+
+Turn the frame and the recipe doesn't change. Only the axes have moved. So the turned point is
+
+1.2 × (where x landed) + 0.8 × (where y landed).
+
+<RotationDial />
+
+Turn the frame. The axis tips slide round the circle, and the point keeps its recipe: red dashes along the new x axis, green dashes along the new y axis. At 30° the point lands at (0.64, 1.29).
+
+<Analogy title="A drawing on a turntable">
+Draw a dot on a sheet of paper on a record player, with arrows for x and y next to it. Spin the turntable. The dot and the arrows turn together, so the dot is still "1.2 along the x arrow, 0.8 along the y arrow". Only its position in the room has changed.
+</Analogy>
+
+---
+
+## The rotation *matrix*
+
+Write where the two axes land side by side, as columns, and you get the **rotation matrix**:
+
+$$
+R(\theta) = \begin{bmatrix} \cos\theta & -\sin\theta \\ \sin\theta & \cos\theta \end{bmatrix}
+$$
+
+In words: the first column is where the x axis lands, the second column is where the y axis lands. Multiplying R by a point $(x, y)$ follows the recipe: x times the first column, plus y times the second.
+
+$$
+R \begin{bmatrix} x \\ y \end{bmatrix} = \begin{bmatrix} x\cos\theta - y\sin\theta \\ x\sin\theta + y\cos\theta \end{bmatrix}
+$$
+
+In NumPy, `@` multiplies matrices.
+
+```python run title="Turn a point 30°"
+import numpy as np
+
+theta = np.radians(30)            # code works in radians
+R = np.array([[np.cos(theta), -np.sin(theta)],
+              [np.sin(theta),  np.cos(theta)]])
+p = np.array([1.2, 0.8])
+
+print("R =\n", R.round(3))
+print("R @ p      =", (R @ p).round(3))
+print("by columns =", (1.2 * R[:, 0] + 0.8 * R[:, 1]).round(3))
+```
+
+Both lines give the same point. A matrix times a point is exactly "this much of the first column plus this much of the second".
+
+<UnderTheHood title="Why not store the angle?">
+In 2D you could. Turning by a and then by b is the same as turning by a + b, and the matrices agree: $R(a)\,R(b) = R(a + b)$. But the matrix earns its keep anyway. One matrix multiplication turns a whole lidar scan (hundreds of points) at once, it never needs wrapping to ±180°, and it carries over to 3D, where turns about different axes don't add up so neatly. Turn a phone 90° about its long edge and then 90° about its short edge, then try the other order: it ends up facing a different way. Matrices handle that by multiplying in the right order.
+</UnderTheHood>
+
+---
+
+## Build it in *code*
+
+Write the function you'll use for the rest of the chapter.
+
+```python exercise title="rotation_matrix(theta)" hint="Compute c = np.cos(theta) and s = np.sin(theta), then return np.array([[c, -s], [s, c]])."
+import numpy as np
+
+def rotation_matrix(theta):
+    # theta in radians. Return the 2x2 matrix that turns points counter-clockwise by theta.
+    ...
+```
+
+```python tests
+import numpy as np
+R = np.asarray(rotation_matrix(0.0))
+assert R.shape == (2, 2), "return a 2x2 array"
+assert np.allclose(R, np.eye(2)), "turning by 0 should change nothing (that's the identity matrix)"
+assert np.allclose(rotation_matrix(np.pi / 2) @ [1, 0], [0, 1]), "turning (1, 0) by 90° should give (0, 1)"
+assert np.allclose(rotation_matrix(np.pi / 2) @ [0, 1], [-1, 0]), "turning (0, 1) by 90° should give (-1, 0)"
+assert np.allclose(rotation_matrix(np.radians(30)) @ [1.2, 0.8], [0.639, 1.293], atol=1e-3), "(1.2, 0.8) turned by 30° should land at about (0.639, 1.293)"
+```
+
+```python solution
+import numpy as np
+
+def rotation_matrix(theta):
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s], [s, c]])
+```
+
+---
+
+## Turning *back*
+
+Turn by θ, then by −θ, and you're back where you started. So the undo of $R(\theta)$ is $R(-\theta)$.
+
+Flipping the sign of an angle leaves its cosine alone and flips its sine. So $R(-\theta)$ is $R(\theta)$ with the two sine entries swapped across the diagonal:
+
+$$
+R(-\theta) = \begin{bmatrix} \cos\theta & \sin\theta \\ -\sin\theta & \cos\theta \end{bmatrix} = R(\theta)^\mathsf{T}
+$$
+
+Swapping rows and columns is called taking the **transpose**, written $R^\mathsf{T}$ (`R.T` in NumPy). Undoing a rotation costs nothing: read the matrix sideways.
+
+```python run title="Turn, then turn back"
+R = rotation_matrix(np.radians(30))
+p = np.array([1.2, 0.8])
+
+turned = R @ p
+back = R.T @ turned
+print("turned:", turned.round(3))
+print("back:  ", back.round(3))
+print("R.T @ R is the identity:", np.allclose(R.T @ R, np.eye(2)))
+```
+
+<DeepDive title="What makes a matrix a rotation">
+A 2×2 matrix is a rotation exactly when its columns have length 1 and sit at right angles to each other (they're **orthonormal**), and its determinant is +1. Orthonormal columns are what make $R^\mathsf{T}R = I$: each entry of $R^\mathsf{T}R$ is the dot product of two columns, which is 1 for a column with itself and 0 for two perpendicular columns.
+
+The determinant rules out mirrors. $\begin{bmatrix} 1 & 0 \\ 0 & -1 \end{bmatrix}$ has orthonormal columns too, but it flips y, turning a right-handed frame into a left-handed one. Its determinant is −1.
+
+All 2D rotations together form a group called $SO(2)$, the "special orthogonal" matrices. It's the same as multiplying complex numbers by $e^{i\theta} = \cos\theta + i\sin\theta$: the point $x + iy$ times $e^{i\theta}$ is the turned point. In 3D, rotations are 3×3 matrices in $SO(3)$, and robots often store them as **quaternions**, four numbers that compose cheaply and interpolate smoothly.
+</DeepDive>
+
+---
+
+## Back to the *cup*
+
+Now you can fix last lesson's robot. It sits at (1, 1) facing 90°, and the cup is at (1, 4).
+
+1. Subtract to get the offset in world directions: (1 − 1, 4 − 1) = (0, 3).
+2. The robot's frame is the world's frame turned by 90°. From inside a turned frame, everything seems turned the *other* way. So turn the offset by −90°, which is multiplying by $R^\mathsf{T}$: $R(90°)^\mathsf{T}\,(0, 3) = (3, 0)$.
+
+3 m straight ahead, which is right: the robot is looking straight at the cup.
+
+<PointOrFrame />
+
+Turn the robot and watch both views. On the left, the robot turns and the cup stays put. On the right, from the robot's point of view, its axes never move and the cup swings round the other way.
+
+<KeyIdea>
+Seen from a frame turned by θ, the world looks turned by −θ. That's *Rᵀ*.
+</KeyIdea>
+
+```python exercise title="to_robot(cup, robot, theta)" hint="offset = np.subtract(cup, robot), then return rotation_matrix(theta).T @ offset."
+def to_robot(cup, robot, theta):
+    # cup and robot are (x, y) in the world frame. theta is the robot's heading in radians.
+    # Return the cup's (x, y) in the robot frame.
+    ...
+```
+
+```python tests
+import numpy as np
+assert np.allclose(to_robot((1, 4), (1, 1), np.pi / 2), [3, 0]), "robot at (1, 1) facing 90°, cup at (1, 4): the cup is 3 m straight ahead, (3, 0)"
+assert np.allclose(to_robot((3, 2.5), (1, 2), 0.0), [2, 0.5]), "with no turn this should match plain subtraction: (2, 0.5)"
+assert np.allclose(to_robot((0, 1), (2, 1), np.pi), [2, 0]), "robot at (2, 1) facing 180°, cup at (0, 1): the cup is 2 m straight ahead, (2, 0)"
+assert np.allclose(to_robot((1, 1), (0, 0), np.pi / 4), [np.sqrt(2), 0]), "robot at the origin facing 45°, cup at (1, 1): about 1.414 m straight ahead"
+```
+
+```python solution
+import numpy as np
+
+def to_robot(cup, robot, theta):
+    offset = np.subtract(cup, robot)
+    return rotation_matrix(theta).T @ offset
+```
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Turning a frame by θ sends its x axis to $(\cos\theta, \sin\theta)$ and its y axis to $(-\sin\theta, \cos\theta)$.
+- The **rotation matrix** $R(\theta)$ has those two directions as its columns. $R\,p$ turns the point p.
+- The undo of $R$ is its **transpose**, $R^\mathsf{T}$: turn by θ, then by −θ, and you're back.
+- To see a world point from a turned robot: subtract the robot's position, then multiply by $R^\mathsf{T}$.
+
+</Recap>
+
+Next: going the other way, from the robot's frame into the world, with one matrix that turns and shifts at once.

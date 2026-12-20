@@ -1,0 +1,398 @@
+## Project: Lidar to *world*
+
+<Brief
+  goal="Turn raw lidar scans into points on a world map, from two places in a room, and make them line up."
+  time="25 min"
+  skills={["Polar to Cartesian", "Homogeneous transforms", "Chaining frames", "Vectorised NumPy"]}
+>
+
+A robot is mapping a room. It stops at two places, A and B, and takes a lidar scan at each: 180 range readings, one every 2°. The lidar is bolted on 0.2 m ahead of the robot's centre, turned 90° to the left. You'll turn each scan into world coordinates, watch the room's walls appear, and then use those walls to work out which way the robot was facing.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+def _box(x0, y0, x1, y1):
+    return [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+
+# The room: 8 m x 5 m, with a partition wall, a cabinet and a pillar.
+# Each wall is ((x0, y0), (x1, y1)) in metres, in the world frame.
+WALLS = np.array(
+    _box(0, 0, 8, 5)
+    + [((4.5, 5.0), (4.5, 2.8))]
+    + _box(1.2, 3.4, 2.4, 4.2)
+    + _box(6.2, 1.0, 6.8, 1.6),
+    dtype=float,
+)
+
+POSE_A = (2.0, 1.5, np.radians(30))       # the robot's pose (x, y, theta) for scan A
+POSE_B = (6.0, 3.4, np.radians(117))      # the robot's pose for scan B
+LIDAR_MOUNT = (0.2, 0.0, np.radians(90))  # the lidar's pose in the robot frame
+ANGLES = np.radians(np.arange(-180, 180, 2.0))   # 180 beam angles in the lidar frame
+MAX_RANGE = 10.0
+
+def _cast(ox, oy, headings):
+    # distance from (ox, oy) along each heading to the nearest wall
+    d = np.stack([np.cos(headings), np.sin(headings)], axis=1)
+    a = WALLS[:, 0]
+    e = WALLS[:, 1] - WALLS[:, 0]
+    fx = a[None, :, 0] - ox
+    fy = a[None, :, 1] - oy
+    den = d[:, None, 0] * e[None, :, 1] - d[:, None, 1] * e[None, :, 0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (fx * e[None, :, 1] - fy * e[None, :, 0]) / den
+        u = (fx * d[:, None, 1] - fy * d[:, None, 0]) / den
+    hit = (np.abs(den) > 1e-12) & (t > 0) & (u >= 0) & (u <= 1)
+    return np.minimum(np.where(hit, t, np.inf).min(axis=1), MAX_RANGE)
+
+def simulate_scan(pose, seed=0):
+    """Ranges (metres) for one lidar scan taken with the robot at `pose`, with about 1 cm of noise."""
+    x, y, th = pose
+    mx, my, mth = LIDAR_MOUNT
+    ox = x + np.cos(th) * mx - np.sin(th) * my
+    oy = y + np.sin(th) * mx + np.cos(th) * my
+    r = _cast(ox, oy, th + mth + ANGLES)
+    noise = np.random.default_rng(seed).normal(0, 0.01, r.shape)
+    return np.round(r + noise, 3)
+
+RANGES_A = simulate_scan(POSE_A, seed=1)
+RANGES_B = simulate_scan(POSE_B, seed=2)
+
+def dist_to_walls(points):
+    """Distance (metres) from each (x, y) point to the nearest real wall."""
+    p = np.asarray(points, dtype=float)[:, None, :]
+    a = WALLS[None, :, 0]
+    e = WALLS[None, :, 1] - a
+    s = np.clip(((p - a) * e).sum(-1) / (e * e).sum(-1), 0, 1)
+    return np.linalg.norm(p - (a + s[..., None] * e), axis=-1).min(axis=1)
+
+def misfit(points, reference):
+    """Average distance (metres) from each point to its nearest neighbour in `reference`."""
+    d = np.linalg.norm(np.asarray(points)[:, None, :] - np.asarray(reference)[None, :, :], axis=-1)
+    return d.min(axis=1).mean()
+
+def draw_room():
+    """Draw the real walls as thin grey lines."""
+    for (x0, y0), (x1, y1) in WALLS:
+        plt.plot([x0, x1], [y0, y1], color="0.6", linewidth=1, zorder=0)
+```
+
+---
+
+<Milestone n={1} title="From ranges to points" />
+
+A scan is two arrays of the same length. `ANGLES` holds the direction of each beam in the lidar's own frame, in radians, from −180° to 178°. `RANGES_A` holds how far each beam went before it hit something, in metres.
+
+```python run title="The first five beams of scan A"
+for a, r in zip(ANGLES[:5], RANGES_A[:5]):
+    print(f"angle {np.degrees(a):7.1f}°   range {r:.3f} m")
+print(len(ANGLES), "beams in each scan")
+```
+
+An angle and a distance give a position in **polar** form. To use frames you need x and y. A beam at angle a that travels r metres ends at
+
+$$
+x = r\cos a, \qquad y = r\sin a
+$$
+
+in the lidar's frame. Do all 180 beams at once with NumPy.
+
+```python exercise title="scan_to_points(angles, ranges)" hint="Compute xs = ranges * np.cos(angles) and ys = ranges * np.sin(angles), then return np.column_stack([xs, ys])."
+def scan_to_points(angles, ranges):
+    # angles and ranges are arrays of the same length N.
+    # Return an N x 2 array: one (x, y) row per beam, in the lidar frame.
+    ...
+```
+
+```python tests
+pts = np.asarray(scan_to_points(np.array([0.0, np.pi / 2]), np.array([1.0, 2.0])))
+assert pts.shape == (2, 2), "two beams in should give a 2 x 2 array (one row per beam)"
+assert np.allclose(pts, [[1, 0], [0, 2]]), "a 1 m beam at 0° ends at (1, 0); a 2 m beam at 90° ends at (0, 2)"
+assert np.allclose(scan_to_points(np.array([np.pi]), np.array([3.0])), [[-3, 0]]), "a 3 m beam at 180° ends at (-3, 0)"
+pts = np.asarray(scan_to_points(ANGLES, RANGES_A))
+assert pts.shape == (180, 2), "scan A has 180 beams, so expect a 180 x 2 array"
+assert np.allclose(np.linalg.norm(pts, axis=1), RANGES_A), "each point should be exactly its range away from the lidar"
+```
+
+```python solution
+def scan_to_points(angles, ranges):
+    xs = ranges * np.cos(angles)
+    ys = ranges * np.sin(angles)
+    return np.column_stack([xs, ys])
+```
+
+```python run autorun title="Scan A, as the lidar sees it"
+pts = scan_to_points(ANGLES, RANGES_A)
+plt.figure(figsize=(6, 6))
+plt.scatter(pts[:, 0], pts[:, 1], s=8)
+plt.scatter([0], [0], marker="+", s=150, color="black")
+plt.axis("equal")
+plt.title("Scan A in the lidar frame (the lidar is at the cross)")
+plt.show()
+```
+
+You can already make out walls and a box. But this is the room as the lidar sees it: turned and shifted.
+
+---
+
+<Milestone n={2} title="A transform for every frame" />
+
+You'll need the same building block as in lesson 3. Write it once more from memory.
+
+```python exercise title="make_transform(x, y, theta)" hint="With c = np.cos(theta) and s = np.sin(theta), return np.array([[c, -s, x], [s, c, y], [0, 0, 1]], dtype=float)."
+def make_transform(x, y, theta):
+    # Return the 3x3 transform for a frame at (x, y), turned by theta radians.
+    ...
+```
+
+```python tests
+T = np.asarray(make_transform(0, 0, 0))
+assert T.shape == (3, 3), "return a 3x3 array"
+assert np.allclose(T, np.eye(3)), "no shift and no turn should give the identity"
+T = make_transform(4, 1, np.pi / 2)
+assert np.allclose(T @ [0, 0, 1], [4, 1, 1]), "the frame's origin should land at (4, 1)"
+assert np.allclose(T @ [2, 0.5, 1], [3.5, 3, 1]), "(2, 0.5) seen from (4, 1) facing 90° should land at (3.5, 3)"
+assert np.allclose(T[2], [0, 0, 1]), "the bottom row should be 0, 0, 1"
+```
+
+```python solution
+def make_transform(x, y, theta):
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s, x],
+                     [s, c, y],
+                     [0, 0, 1]], dtype=float)
+```
+
+The project gives you two poses as `(x, y, theta)` tuples: `LIDAR_MOUNT` (the lidar in the robot frame) and `POSE_A` (the robot in the world frame, for scan A). `make_transform(*LIDAR_MOUNT)` unpacks a tuple into the three arguments.
+
+```python run title="The two transforms for scan A"
+print("T_robot_lidar =\n", make_transform(*LIDAR_MOUNT).round(3))
+print("T_world_robot =\n", make_transform(*POSE_A).round(3))
+```
+
+---
+
+<Milestone n={3} title="Chain them" />
+
+Now chain them: `T_world_lidar = T_world_robot @ T_robot_lidar`. Remember the order: the transform next to the point acts first.
+
+```python exercise title="lidar_to_world(pose, mount)" hint="Return make_transform(*pose) @ make_transform(*mount)."
+def lidar_to_world(pose, mount):
+    # pose: the robot's (x, y, theta) in the world. mount: the lidar's (x, y, theta) on the robot.
+    # Return T_world_lidar, the 3x3 transform from lidar points to world points.
+    ...
+```
+
+```python tests
+T = np.asarray(lidar_to_world((0, 0, 0), LIDAR_MOUNT))
+assert np.allclose(T, make_transform(*LIDAR_MOUNT)), "a robot at the origin facing 0° should leave the mount transform unchanged"
+T = np.asarray(lidar_to_world((1, 2, np.pi / 2), (0.2, 0, np.pi / 2)))
+assert np.allclose(T[:2, 2], [1, 2.2]), "robot at (1, 2) facing 90°, lidar 0.2 m ahead: the lidar should sit at (1, 2.2)"
+assert np.allclose(T[:2, :2], [[-1, 0], [0, -1]]), "a robot facing 90° with a lidar turned 90° means the lidar faces 180°"
+T = np.asarray(lidar_to_world(POSE_A, LIDAR_MOUNT))
+assert np.allclose(T[:2, 2], [2.1732, 1.6], atol=1e-4), "for scan A the lidar should sit at about (2.173, 1.600). Check the order of the multiplication"
+```
+
+```python solution
+def lidar_to_world(pose, mount):
+    return make_transform(*pose) @ make_transform(*mount)
+```
+
+```python run title="Where was the lidar for scan A?"
+T_world_lidar_A = lidar_to_world(POSE_A, LIDAR_MOUNT)
+heading = np.degrees(np.arctan2(T_world_lidar_A[1, 0], T_world_lidar_A[0, 0]))
+print("lidar position:", T_world_lidar_A[:2, 2].round(3))
+print(f"lidar heading: {heading:.1f}°")
+```
+
+The robot faces 30° and the lidar is turned another 90°, so the lidar faces 120°. It sits 0.2 m from the robot's centre at (2, 1.5), along the 30° direction.
+
+---
+
+<Milestone n={4} title="Every point at once" />
+
+Apply `T_world_lidar` to all 180 points. Points are rows, so use `points @ R.T + t`, as in lesson 3.
+
+```python exercise title="apply_transform(T, points)" hint="R = T[:2, :2] and t = T[:2, 2]; return np.asarray(points) @ R.T + t."
+def apply_transform(T, points):
+    # T: a 3x3 transform. points: an N x 2 array.
+    # Return the N x 2 array of transformed points, without a Python loop.
+    ...
+```
+
+```python tests
+out = np.asarray(apply_transform(make_transform(4, 1, np.pi / 2), np.array([[0, 0], [2, 0.5]])))
+assert out.shape == (2, 2), "two points in, two points out"
+assert np.allclose(out, [[4, 1], [3.5, 3]]), "expected [[4, 1], [3.5, 3]] for a frame at (4, 1) facing 90°"
+_world = np.asarray(apply_transform(lidar_to_world(POSE_A, LIDAR_MOUNT), scan_to_points(ANGLES, RANGES_A)))
+assert _world.shape == (180, 2), "scan A should give 180 world points"
+assert dist_to_walls(_world).max() < 0.05, "every point of scan A should land within 5 cm of a real wall. Check each step of the chain"
+```
+
+```python solution
+def apply_transform(T, points):
+    points = np.asarray(points, dtype=float)
+    return points @ T[:2, :2].T + T[:2, 2]
+```
+
+```python run autorun title="Scan A on the map"
+points_A = apply_transform(lidar_to_world(POSE_A, LIDAR_MOUNT), scan_to_points(ANGLES, RANGES_A))
+
+plt.figure(figsize=(8, 5))
+plt.scatter(points_A[:, 0], points_A[:, 1], s=8, label="scan A")
+plt.scatter([POSE_A[0]], [POSE_A[1]], marker="x", s=80, color="black", label="robot at A")
+plt.axis("equal")
+plt.legend(loc="center right")
+plt.title("Scan A in the world frame")
+plt.show()
+print(f"furthest point from a real wall: {dist_to_walls(points_A).max() * 100:.1f} cm")
+```
+
+The room appears the right way up: an 8 m × 5 m box, with a cabinet near the top left and a partition wall hanging down from the top. Every point lands within 3 cm of a real wall, which is about what the lidar's 1 cm of noise allows.
+
+---
+
+<Milestone n={5} title="Two scans, one map" />
+
+Wrap the whole pipeline into one function, then use it for both scans.
+
+```python exercise title="scan_to_world(angles, ranges, pose, mount)" hint="Return apply_transform(lidar_to_world(pose, mount), scan_to_points(angles, ranges))."
+def scan_to_world(angles, ranges, pose, mount):
+    # Return the N x 2 world points for one scan taken from `pose`.
+    ...
+```
+
+```python tests
+_pa = np.asarray(scan_to_world(ANGLES, RANGES_A, POSE_A, LIDAR_MOUNT))
+_pb = np.asarray(scan_to_world(ANGLES, RANGES_B, POSE_B, LIDAR_MOUNT))
+assert _pa.shape == (180, 2) and _pb.shape == (180, 2), "each scan should give 180 world points"
+assert dist_to_walls(_pa).max() < 0.05, "scan A should land on the walls (within 5 cm)"
+assert dist_to_walls(_pb).max() < 0.05, "scan B should land on the walls too (within 5 cm)"
+```
+
+```python solution
+def scan_to_world(angles, ranges, pose, mount):
+    return apply_transform(lidar_to_world(pose, mount), scan_to_points(angles, ranges))
+```
+
+```python run autorun title="Two scans, one map"
+points_A = scan_to_world(ANGLES, RANGES_A, POSE_A, LIDAR_MOUNT)
+points_B = scan_to_world(ANGLES, RANGES_B, POSE_B, LIDAR_MOUNT)
+
+plt.figure(figsize=(8, 5))
+draw_room()
+plt.scatter(points_A[:, 0], points_A[:, 1], s=8, label="scan A")
+plt.scatter(points_B[:, 0], points_B[:, 1], s=8, label="scan B")
+plt.axis("equal")
+plt.legend(loc="center")
+plt.title("Both scans in the world frame")
+plt.show()
+```
+
+Where both scans see the same wall, their points fall on top of each other. Scan B fills in what A couldn't see: the top wall to the right of the partition.
+
+Now see what a small mistake does. Suppose you had B's heading 5° wrong.
+
+```python run title="A 5° mistake"
+wrong = (POSE_B[0], POSE_B[1], POSE_B[2] + np.radians(5))
+points_wrong = scan_to_world(ANGLES, RANGES_B, wrong, LIDAR_MOUNT)
+print(f"right heading: furthest point from a wall {dist_to_walls(points_B).max() * 100:.1f} cm")
+print(f"5° off:        furthest point from a wall {dist_to_walls(points_wrong).max() * 100:.1f} cm")
+
+plt.figure(figsize=(8, 5))
+draw_room()
+plt.scatter(points_A[:, 0], points_A[:, 1], s=8, label="scan A")
+plt.scatter(points_wrong[:, 0], points_wrong[:, 1], s=8, label="scan B, heading 5° off")
+plt.axis("equal")
+plt.legend(loc="center")
+plt.show()
+```
+
+Scan B swings round the robot, and at the far end its walls miss the real ones by about half a metre. The map only works when every transform in the chain is right.
+
+---
+
+<Milestone n={6} title="Find the heading" />
+
+Turn that around. If the two scans only line up when the transforms are right, you can use them to *find* a transform. Pretend you know where the robot stood at B, but not which way it faced. That happens all the time: wheel slip throws off a robot's heading much faster than its position.
+
+Try it by hand first. This visual uses the same room, poses and lidar as your code.
+
+<ScanAlign />
+
+The misfit is the average distance from each B point to the nearest A point. It's smallest where the walls line up. It never reaches zero, because scan B also sees walls that scan A can't, and those points have no partner nearby.
+
+Now automate it: try every candidate heading, score each one with `misfit(points, reference)`, and keep the best.
+
+```python exercise title="best_heading(angles, ranges, x, y, reference, candidates)" hint="Loop over candidates. For each heading h: points = scan_to_world(angles, ranges, (x, y, h), LIDAR_MOUNT) and score = misfit(points, reference). Keep the h with the smallest score and return it."
+def best_heading(angles, ranges, x, y, reference, candidates):
+    # Return the candidate heading (radians) whose world points best match `reference`.
+    ...
+```
+
+```python tests
+_ref = scan_to_world(ANGLES, RANGES_A, POSE_A, LIDAR_MOUNT)
+_h = best_heading(ANGLES, RANGES_A, POSE_A[0], POSE_A[1], _ref, np.radians(np.arange(0, 61, 1.0)))
+assert abs(np.degrees(_h) - 30) < 1, f"scan A matched against itself should find A's own heading, 30°, but got {np.degrees(_h):.1f}°"
+_h = best_heading(ANGLES, RANGES_B, POSE_B[0], POSE_B[1], _ref, np.radians(np.arange(90, 140.5, 0.5)))
+assert abs(np.degrees(_h - POSE_B[2])) < 1, f"scan B should line up at {np.degrees(POSE_B[2]):.0f}°, but you found {np.degrees(_h):.1f}°"
+```
+
+```python solution
+def best_heading(angles, ranges, x, y, reference, candidates):
+    best, best_score = None, np.inf
+    for h in candidates:
+        points = scan_to_world(angles, ranges, (x, y, h), LIDAR_MOUNT)
+        score = misfit(points, reference)
+        if score < best_score:
+            best, best_score = h, score
+    return best
+```
+
+```python run autorun title="The heading that makes the map agree"
+candidates = np.radians(np.arange(90, 140.5, 0.5))
+scores = [misfit(scan_to_world(ANGLES, RANGES_B, (POSE_B[0], POSE_B[1], h), LIDAR_MOUNT), points_A) for h in candidates]
+found = best_heading(ANGLES, RANGES_B, POSE_B[0], POSE_B[1], points_A, candidates)
+print(f"best heading: {np.degrees(found):.1f}°   (the robot really faced {np.degrees(POSE_B[2]):.1f}°)")
+
+plt.figure(figsize=(7, 3.5))
+plt.plot(np.degrees(candidates), np.array(scores) * 100)
+plt.axvline(np.degrees(found), linestyle="--", linewidth=1)
+plt.xlabel("heading tried at B (degrees)")
+plt.ylabel("misfit (cm)")
+plt.title("Misfit for each heading")
+plt.show()
+```
+
+The lowest misfit sits right at the heading the robot really had. Matching one scan against another to work out a pose is called **scan matching**, and many real robots use it to keep track of where they are.
+
+---
+
+## You built a *map*
+
+You took raw range readings, turned them into points, chained the lidar's mount with the robot's pose and put two scans onto one map of the room. Then you ran it backwards: the map told you which way the robot had been facing.
+
+<Recap>
+
+- `scan_to_points` turns polar readings (angle, range) into x, y in the **sensor frame**.
+- `make_transform` builds a 3×3 **homogeneous transform** from a pose.
+- `lidar_to_world` **chains** the robot's pose with the sensor mount: `T_world_robot @ T_robot_lidar`.
+- `apply_transform` moves a whole scan at once, with no loops.
+- Scans only line up when every transform is right, so the **misfit** between them can find a pose.
+
+</Recap>
+
+<Stretch>
+
+- Forget the mount: use `(0, 0, 0)` instead of `LIDAR_MOUNT` for both scans. Which way does the map turn? Do the two scans still agree with each other, and why?
+- Search over x and y as well as the heading, in small steps around B's position. How many candidates do you need, and how long does it take?
+- Take a third scan from behind the partition with `simulate_scan((x, y, theta), seed=3)` and add it to the map.
+- `misfit` uses the average distance. Try the median instead. Does the minimum get sharper?
+
+</Stretch>
+
+Next chapter: forward kinematics. Chaining a robot arm's joint transforms, exactly like you chained frames here, tells you where its hand is.

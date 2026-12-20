@@ -1,0 +1,215 @@
+## Sensors have *frames* too
+
+A lidar is rarely at the robot's centre. Say it's bolted on 0.2 m ahead of the centre, turned 90° to the left so its cable can come out of the side. It reports what it sees in its own frame: "a hit 1.5 m along my x axis".
+
+That's a third frame, the **sensor frame**. To put the hit on the map you need two transforms:
+
+- the lidar's pose on the robot: fixed, measured once from the robot's drawings or by calibration,
+- the robot's pose in the world: it changes every time the robot moves.
+
+<FrameChain />
+
+Drag the robot, turn it, and change how the lidar is mounted. The blue point stays put in the world, but its coordinates in the lidar frame and the robot frame keep changing. Each frame measures from its own origin, along its own axes.
+
+```python setup
+import numpy as np
+
+def make_transform(x, y, theta):
+    """The 3x3 transform for a frame at (x, y), turned by theta radians (from last lesson)."""
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s, x],
+                     [s, c, y],
+                     [0, 0, 1]], dtype=float)
+```
+
+---
+
+## Multiply to *chain*
+
+Name each transform by where it goes. `T_world_robot` takes points in the robot frame and gives them in the world frame. `T_robot_lidar` takes lidar points into the robot frame.
+
+To take a lidar point all the way into the world, apply one and then the other: lidar → robot, then robot → world.
+
+$$
+p_\text{world} = T_\text{world,robot}\; T_\text{robot,lidar}\; p_\text{lidar}
+$$
+
+Read it right to left: the matrix nearest the point acts first. The names make it hard to get wrong. Neighbouring names match ("robot" next to "robot") and cancel, leaving `T_world_lidar`. Multiplying transforms like this is called **composing**, or **chaining**, them.
+
+<Predict
+  question="A robot at (2, 1) faces 0°. Its lidar is mounted 0.2 m ahead of the centre, turned 90° to the left. The lidar sees a point 1.5 m along its own x axis. What is the point's world y?"
+  min={0}
+  max={4}
+  step={0.1}
+  unit=" m"
+  answer={2.5}
+  tolerance={0.15}
+  explain="The lidar's x axis points out of the robot's left side, so the point is at (0.2, 1.5) in the robot frame. The robot faces 0°, so its axes match the world's: add (2, 1) to get (2.2, 2.5). World y = 2.5 m."
+/>
+
+<KeyIdea>
+To chain frames, *multiply* their transforms. The neighbouring names must match.
+</KeyIdea>
+
+---
+
+## Chains in *code*
+
+`make_transform` from last lesson is already loaded. Here's the robot at (3, 1) facing 90°, with the lidar mounted as before.
+
+```python run title="Lidar → robot → world"
+T_world_robot = make_transform(3.0, 1.0, np.radians(90))   # the robot's pose
+T_robot_lidar = make_transform(0.2, 0.0, np.radians(90))   # how the lidar is bolted on
+T_world_lidar = T_world_robot @ T_robot_lidar
+
+p_lidar = np.array([1.5, 0.0, 1.0])    # a hit 1.5 m along the lidar's x axis
+print("in the robot frame:", (T_robot_lidar @ p_lidar).round(3))
+print("in the world frame:", (T_world_lidar @ p_lidar).round(3))
+
+# read the lidar's own pose off the chained transform
+heading = np.degrees(np.arctan2(T_world_lidar[1, 0], T_world_lidar[0, 0]))
+print("the lidar sits at", T_world_lidar[:2, 2].round(3), "facing", heading.round(1), "degrees")
+```
+
+The robot faces 90° and the lidar is turned another 90°, so the lidar faces 180°: back along world −x. Real robots chain more than two frames, so write a function that composes a whole list.
+
+```python exercise title="compose(transforms)" hint="Start with T = np.eye(3). For each transform in the list, do T = T @ transform. Return T."
+def compose(transforms):
+    # transforms is a list like [T_world_robot, T_robot_lidar].
+    # Return their product, multiplied left to right.
+    ...
+```
+
+```python tests
+A = make_transform(1, 2, np.radians(30))
+B = make_transform(0.5, -1, np.radians(-70))
+C = make_transform(2, 0, np.radians(90))
+assert np.allclose(compose([A]), A), "a chain of one transform is just that transform"
+assert np.allclose(compose([A, B]), A @ B), "compose([A, B]) should be A @ B"
+assert np.allclose(compose([A, B, C]), A @ B @ C), "compose([A, B, C]) should be A @ B @ C, in that order"
+assert not np.allclose(compose([A, B]), B @ A), "order matters: compose([A, B]) must be A @ B, not B @ A"
+assert np.allclose(compose([]), np.eye(3)), "an empty chain should be the identity (it moves nothing)"
+```
+
+```python solution
+def compose(transforms):
+    T = np.eye(3)
+    for transform in transforms:
+        T = T @ transform
+    return T
+```
+
+---
+
+## Going *backwards*
+
+Often you need the other direction. The robot knows where its charging dock is on the map. Where is it from the robot's point of view? That's `T_robot_world`, the **inverse** of `T_world_robot`.
+
+The inverse undoes the two moves in reverse order: first un-shift (subtract t), then un-rotate (multiply by $R^\mathsf{T}$):
+
+$$
+p_\text{robot} = R^\mathsf{T}(p_\text{world} - t) = R^\mathsf{T} p_\text{world} - R^\mathsf{T} t
+$$
+
+So the inverse transform is
+
+$$
+T^{-1} = \begin{bmatrix} R^\mathsf{T} & -R^\mathsf{T} t \\ 0 \;\; 0 & 1 \end{bmatrix}
+$$
+
+In words: transpose the rotation block, and for the shift, turn the old shift back and flip its sign. It's the "subtract, then turn back" you used for the cup in lesson 2, packed into one matrix.
+
+```python exercise title="invert_transform(T)" hint="R = T[:2, :2], t = T[:2, 2]. Build Ti = np.eye(3), set Ti[:2, :2] = R.T and Ti[:2, 2] = -R.T @ t, and return Ti."
+def invert_transform(T):
+    # Return the inverse of the 3x3 rigid transform T, using R.T and -R.T @ t.
+    ...
+```
+
+```python tests
+T = make_transform(1, 1, np.pi / 2)
+Ti = np.asarray(invert_transform(T))
+assert Ti.shape == (3, 3), "return a 3x3 array"
+assert np.allclose(Ti @ T, np.eye(3)) and np.allclose(T @ Ti, np.eye(3)), "a transform times its inverse should be the identity"
+assert np.allclose(Ti @ [1, 4, 1], [3, 0, 1]), "robot at (1, 1) facing 90°: the cup at (1, 4) should be (3, 0) in its frame"
+assert np.allclose(invert_transform(make_transform(2, 3, 0)), make_transform(-2, -3, 0)), "undoing a pure shift by (2, 3) is a shift by (-2, -3)"
+A = make_transform(0.4, -2, np.radians(130))
+assert np.allclose(invert_transform(A), np.linalg.inv(A)), "should match the general matrix inverse"
+assert np.allclose(np.asarray(invert_transform(A))[2], [0, 0, 1]), "the bottom row should stay 0, 0, 1"
+```
+
+```python solution
+def invert_transform(T):
+    R = T[:2, :2]
+    t = T[:2, 2]
+    Ti = np.eye(3)
+    Ti[:2, :2] = R.T
+    Ti[:2, 2] = -R.T @ t
+    return Ti
+```
+
+<UnderTheHood title="Why not np.linalg.inv?">
+`np.linalg.inv` gives the same answer, and it's fine for a one-off. The formula is cheaper (a transpose and one small multiplication instead of a general 3×3 solve) and it always returns a matrix with an exact rotation in it. General inversion can let tiny floating-point errors creep in, and after thousands of chained updates a "rotation" that has drifted is no longer quite a rotation.
+</UnderTheHood>
+
+---
+
+## Undo a *chain*
+
+Where is the dock in the lidar's frame? You need `T_lidar_world`, the inverse of the whole chain `T_world_robot @ T_robot_lidar`.
+
+<Quiz
+  question="Which product gives T_lidar_world?"
+  options={["invert(T_world_robot) @ invert(T_robot_lidar)", "invert(T_robot_lidar) @ invert(T_world_robot)", "T_robot_lidar @ T_world_robot", "invert(T_world_robot @ T_robot_lidar) @ T_world_robot"]}
+  answer={1}
+  feedback={["Check the names: this is T_robot_world @ T_lidar_robot. The inner names, world and lidar, don't match.", null, "Nothing is inverted, so this still points towards the world, and the inner names (lidar and world) don't match.", "The first part is already T_lidar_world. Multiplying by T_world_robot as well turns it into T_lidar_robot."]}
+  explain="Inverting a chain reverses its order: (AB)⁻¹ = B⁻¹A⁻¹. invert(T_robot_lidar) is T_lidar_robot and invert(T_world_robot) is T_robot_world. Side by side, 'robot' meets 'robot' and you're left with T_lidar_world."
+/>
+
+It's like getting dressed: socks then shoes go on, but shoes then socks come off.
+
+```python run title="Where is the dock, for the lidar?"
+dock_world = np.array([1.0, 3.0, 1.0])
+
+T_world_lidar = compose([T_world_robot, T_robot_lidar])
+T_lidar_world = invert_transform(T_world_lidar)
+print("dock in the lidar frame:", (T_lidar_world @ dock_world).round(3))
+```
+
+The lidar sits at (3, 1.2) facing 180°. The dock at (1, 3) is 2 m in front of it and 1.8 m to its right, so it's (2, −1.8) in the lidar frame.
+
+<UnderTheHood title="Small mount errors grow with range">
+`T_robot_lidar` is measured once and then trusted forever, so errors in it never go away. If the lidar is really turned 1° more than you think, a wall 10 m away gets drawn about 17 cm off ($10 \times \tan 1° \approx 0.17$ m). Every map the robot builds will be smeared by that much. That's why robots go through **extrinsic calibration**: measuring the sensor transforms precisely, often by having two sensors look at the same target and solving for the transform that makes them agree.
+</UnderTheHood>
+
+---
+
+## A tree of *frames*
+
+Real robots have dozens of frames: the map, the robot's base, each wheel, a lidar, cameras, every joint of an arm, the gripper. Each frame is attached to exactly one parent, so together they form a tree. Each link in the tree stores one transform, from the parent to the child.
+
+To get between any two frames, walk up the tree from one to a shared ancestor, multiplying as you go, then down to the other, using inverses on the way down. Robot software does this for you. In ROS the library is called **tf2**: each part of the robot publishes its own link, and any program can ask "where is the gripper in the map frame, right now?"
+
+<DeepDive title="The ROS frame tree">
+Tap two frames to see which transforms get multiplied.
+
+<FrameTree />
+
+The top of a mobile robot's tree is standardised (ROS REP 105). `base_link` is fixed to the robot. `odom` is where the robot's wheel odometry says it started: the `odom → base_link` link moves smoothly, but drifts as the wheels slip. `map` is the real world frame, and the `map → odom` link is the correction from a localization system (see the Localization chapter), which can jump when the robot recognises where it is. Splitting it this way gives controllers a smooth pose and planners an accurate one.
+
+Every link carries a timestamp. A lidar point measured at 12.30 s should be placed using the robot's pose at 12.30 s, not its pose now, so tf2 keeps a short history (10 s by default) and interpolates between stored transforms. Fixed links like `base_link → laser` are published once, as **static transforms**.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Sensors have their own frames. Getting their readings onto a map means **chaining** transforms: `T_world_lidar = T_world_robot @ T_robot_lidar`.
+- Name transforms `T_to_from`; in a chain, neighbouring names must match.
+- The **inverse** of a rigid transform is cheap: $R^\mathsf{T}$ and $-R^\mathsf{T}t$. Inverting a chain reverses its order.
+- Real robots keep a **tree of frames**. Walk up to a shared ancestor and back down to connect any two.
+
+</Recap>
+
+Next: the project. You'll turn a raw lidar scan into points on a world map, from two places in a room, and make them line up.

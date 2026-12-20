@@ -1,0 +1,216 @@
+## Two moves in *one*
+
+Last lesson went from the world into the robot's frame. Robots need the other direction as often. A lidar on the robot sees a wall 2 m ahead. Where is that wall on the map?
+
+Going from the robot frame to the world frame takes two moves:
+
+1. **Rotate** the point by the robot's heading θ, so its directions match the world's.
+2. **Shift** it by the robot's position, so it's measured from the world's origin.
+
+$$
+p_\text{world} = R(\theta)\, p_\text{robot} + t
+$$
+
+where t = (x, y) is the robot's position. Rotating and then shifting like this is called a **rigid transform**: it moves things without stretching or bending them.
+
+<Predict
+  question="A robot at (4, 1) faces 90° (along world y). Its lidar sees a point 2 m ahead and 0.5 m to the left: (2, 0.5) in the robot frame. What is the point's world x?"
+  min={2}
+  max={6}
+  step={0.1}
+  unit=" m"
+  answer={3.5}
+  tolerance={0.15}
+  explain="Rotating (2, 0.5) by 90° gives (−0.5, 2): ahead is now world +y, and left is now world −x. Shifting by (4, 1) gives (3.5, 3). So world x = 3.5 m."
+/>
+
+---
+
+## Order *matters*
+
+Rotate-then-shift turns the robot on the spot and then slides it into place. Do the same two moves in the other order and you get something else.
+
+<TransformBuilder />
+
+Switch to "Shift, then rotate" and press play. The robot slides out first, and then the turn swings it round the world's origin, like a door on its hinge. Same angle, same shift, different place.
+
+For moving points from a robot's frame into the world, the order is always: rotate about the robot's own origin, then shift.
+
+<Quiz
+  question="A robot's centre starts at the world origin. You shift it by (2, 0), then rotate 90° counter-clockwise about the world origin. Where does its centre end up?"
+  options={["(2, 0)", "(0, 2)", "(2, 2)", "(−2, 0)"]}
+  answer={1}
+  feedback={["That's rotate-then-shift: the turn happens on the spot, so the centre stays where the shift puts it.", null, "The turn doesn't add to the shift. It swings the point at (2, 0) round the origin.", "That's a half turn (180°)."]}
+  explain="The shift puts the centre at (2, 0). Turning (2, 0) by 90° about the origin swings it up to (0, 2)."
+/>
+
+---
+
+## The homogeneous *trick*
+
+Rotate-then-shift is a multiplication followed by an addition. It would be neater as a single matrix, and there's a classic trick that makes it one: write each point with an extra 1 on the end.
+
+$$
+\begin{bmatrix} x \\ y \end{bmatrix} \;\to\; \begin{bmatrix} x \\ y \\ 1 \end{bmatrix}
+$$
+
+These are **homogeneous coordinates**. Now one 3×3 matrix does both moves:
+
+$$
+T = \begin{bmatrix} \cos\theta & -\sin\theta & t_x \\ \sin\theta & \cos\theta & t_y \\ 0 & 0 & 1 \end{bmatrix}
+$$
+
+In words: the rotation matrix sits in the top-left corner, the shift sits in the last column, and the bottom row is always 0, 0, 1. This is a **homogeneous transform**. Multiply it by $(x, y, 1)$ and you get the rotated, shifted point, with the 1 still on the end.
+
+<UnderTheHood title="Why the extra 1 works">
+Multiply it out. The first row gives
+
+$$
+\cos\theta\cdot x - \sin\theta\cdot y + t_x \cdot 1
+$$
+
+which is the rotated x plus the shift. The second row does the same for y, and the bottom row gives $0 \cdot x + 0 \cdot y + 1 \cdot 1 = 1$, so the result is ready for the next matrix. The 1 is a handle that the last column grabs to add the shift.
+</UnderTheHood>
+
+<DeepDive title="Points get a 1, directions get a 0">
+Write a direction (a velocity, a surface normal, the robot's heading) with a 0 instead: $(v_x, v_y, 0)$. Now the last column has nothing to grab, so $T$ rotates the direction but doesn't shift it. That's exactly right: moving the origin shouldn't change which way something points. One matrix treats points and directions correctly, as long as you label them.
+
+These 3×3 matrices form a group called $SE(2)$, the **special Euclidean group**: all rigid motions of the plane. Two of them multiply into another one, and every one has an inverse. In 3D the same idea gives 4×4 matrices with a 3×3 rotation and a 3-vector shift, the bread and butter of arm kinematics and 3D perception. Homogeneous coordinates come from projective geometry, where the last number doesn't have to be 1: cameras use that to model perspective, dividing by depth.
+</DeepDive>
+
+---
+
+## Transforms in *code*
+
+Write `make_transform`, then use it to place the point from the start of the lesson.
+
+```python exercise title="make_transform(x, y, theta)" hint="With c = np.cos(theta) and s = np.sin(theta), return np.array([[c, -s, x], [s, c, y], [0, 0, 1]], dtype=float)."
+import numpy as np
+
+def make_transform(x, y, theta):
+    # Return the 3x3 transform for a frame at (x, y), turned by theta (radians):
+    # rotate first, then shift.
+    ...
+```
+
+```python tests
+import numpy as np
+T = np.asarray(make_transform(0, 0, 0))
+assert T.shape == (3, 3), "return a 3x3 array"
+assert np.allclose(T, np.eye(3)), "no shift and no turn should give the identity matrix"
+T = make_transform(4, 1, np.pi / 2)
+assert np.allclose(T[2], [0, 0, 1]), "the bottom row should always be 0, 0, 1"
+assert np.allclose(T[:2, 2], [4, 1]), "the last column should hold the shift (4, 1)"
+assert np.allclose(T @ [0, 0, 1], [4, 1, 1]), "the robot's own origin should land at its position, (4, 1)"
+assert np.allclose(T @ [2, 0.5, 1], [3.5, 3, 1]), "the point (2, 0.5) seen from a robot at (4, 1) facing 90° should land at (3.5, 3)"
+```
+
+```python solution
+import numpy as np
+
+def make_transform(x, y, theta):
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s, x],
+                     [s, c, y],
+                     [0, 0, 1]], dtype=float)
+```
+
+---
+
+## Many points at *once*
+
+A lidar returns hundreds of points per scan, and they all need the same transform. Store them as rows of an N×2 array. There are two equally good ways to move them all:
+
+- add a column of ones, multiply by $T$, and drop the ones again, or
+- use the rotation block and the shift directly: `points @ R.T + t`. (Points are rows here, so R goes on the right, transposed.)
+
+```python exercise title="apply_transform(T, points)" hint="R = T[:2, :2] and t = T[:2, 2]. Return points @ R.T + t (with points = np.asarray(points, dtype=float))."
+def apply_transform(T, points):
+    # T is a 3x3 transform, points is an N x 2 array (one (x, y) per row).
+    # Return an N x 2 array of the transformed points. No Python loops needed.
+    ...
+```
+
+```python tests
+import numpy as np
+T = make_transform(4, 1, np.pi / 2)
+out = np.asarray(apply_transform(T, np.array([[2, 0.5]])))
+assert out.shape == (1, 2), "one point in should give one point out, as a 1 x 2 array"
+assert np.allclose(out, [[3.5, 3]]), "(2, 0.5) should land at (3.5, 3)"
+pts = np.array([[0, 0], [1, 0], [0, 1], [2, 0.5]])
+out = np.asarray(apply_transform(T, pts))
+assert out.shape == (4, 2), "four points in should give four points out"
+assert np.allclose(out, [[4, 1], [4, 2], [3, 1], [3.5, 3]]), "each row should be transformed separately: expected [[4, 1], [4, 2], [3, 1], [3.5, 3]]"
+```
+
+```python solution
+import numpy as np
+
+def apply_transform(T, points):
+    points = np.asarray(points, dtype=float)
+    R = T[:2, :2]
+    t = T[:2, 2]
+    return points @ R.T + t
+```
+
+Here's a lidar view of a corner (a wall ahead and a wall to the left), first in the robot's frame and then placed in the world by a robot at (3, 2) facing 60°.
+
+```python run autorun title="From the robot's frame to the world"
+import numpy as np
+import matplotlib.pyplot as plt
+
+ahead = np.column_stack([np.full(7, 1.4), np.linspace(-0.6, 0.6, 7)])
+left = np.column_stack([np.linspace(0.4, 1.2, 5), np.full(5, 0.6)])
+scan = np.vstack([ahead, left])           # 12 points in the robot frame
+
+T = make_transform(3.0, 2.0, np.radians(60))
+world = apply_transform(T, scan)
+
+fig, (a, b) = plt.subplots(1, 2, figsize=(9, 4))
+a.scatter(scan[:, 0], scan[:, 1])
+a.scatter([0], [0], marker="o", s=120, facecolors="none", edgecolors="black")
+a.set_title("in the robot frame")
+b.scatter(world[:, 0], world[:, 1])
+b.scatter([3], [2], marker="o", s=120, facecolors="none", edgecolors="black")
+b.set_title("in the world frame")
+for ax in (a, b):
+    ax.axis("equal")
+    ax.grid(True)
+plt.show()
+```
+
+The corner keeps its shape. It has turned 60° and moved to sit in front of the robot.
+
+---
+
+## Reading a *transform*
+
+A transform isn't only a recipe for moving points. Read its columns and it tells you where the robot is:
+
+- the **last column** is where the robot's origin lands: its position (x, y),
+- the **first column** is where its x axis points: its heading, $\theta = \text{atan2}(T_{10}, T_{00})$.
+
+So the transform that takes points from the robot frame to the world frame *is* the robot's pose, written as a matrix.
+
+<Quiz
+  question="A robot's transform into the world is T = [[0, −1, 4], [1, 0, 2], [0, 0, 1]]. Where is the robot, and which way is it facing?"
+  options={["At (0, 1), facing 0°", "At (4, 2), facing 90°", "At (4, 2), facing −90°", "At (2, 4), facing 90°"]}
+  answer={1}
+  feedback={["(0, 1) is the first column: that's the direction the x axis points, not a position.", null, "The first column is (0, 1), which points along +y: that's 90°, not −90°.", "The last column reads (4, 2) from top to bottom: x first, then y."]}
+  explain="The last column says the robot is at (4, 2). The first column, (0, 1), says its x axis (its forward direction) points along world +y: it faces 90°."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Robot frame → world frame: **rotate** by the robot's heading, then **shift** by its position.
+- Order matters. Shift-then-rotate swings things round the world's origin.
+- **Homogeneous coordinates** add a 1 to each point, so one 3×3 **homogeneous transform** does both moves.
+- The transform's last column is the robot's position, its first column the robot's heading. It *is* the pose.
+
+</Recap>
+
+Next: robots have more than two frames. You'll chain them together by multiplying, and undo them with an inverse.
