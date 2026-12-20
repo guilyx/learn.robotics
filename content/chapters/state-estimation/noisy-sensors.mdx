@@ -1,0 +1,220 @@
+## Every reading is a little *wrong*
+
+In chapter 1's project you asked a range sensor for the distance to a wall five times, with the robot standing still exactly 2 m away. You got five different answers, each off by a centimetre or so.
+
+That's normal. No sensor reads the exact truth. Each reading, or **measurement**, is the true value plus some error, and the error comes in two kinds:
+
+$$
+\text{reading} = \text{true value} + \text{bias} + \text{noise}
+$$
+
+- **Noise** is the random part. It's different every reading: a bit high, a bit low, never predictable.
+- **Bias** is the steady part. It's the same every time. A range sensor mounted 3 cm further back than the robot thinks reads 3 cm long, on every single reading.
+
+This chapter is about getting good estimates out of readings like these.
+
+<Analogy title="A bathroom scale">
+Step on a cheap bathroom scale three times and you might see 70.2, 69.8 and 70.4 kg. That wobble is noise. If the scale also shows 1 kg with nobody on it, every reading is 1 kg too heavy. That's bias.
+</Analogy>
+
+<Quiz
+  question="A robot's compass always reads 4° more than the true heading, and the last digit flickers by about ±1°. What is the 4°?"
+  options={["Noise", "Bias", "Both"]}
+  answer={1}
+  feedback={["Noise changes from reading to reading. This 4° is the same every time.", null, "The ±1° flicker is noise. But the question is about the steady 4°, which on its own is only one kind of error."]}
+  explain="It's the same on every reading, so it's bias. The ±1° flicker on top is the noise."
+/>
+
+---
+
+## A pile of *readings*
+
+One reading tells you little. Ask the same sensor a thousand times and a pattern appears.
+
+<NoisyRange />
+
+The robot measures the wall over and over. Each reading drops into a **histogram**: a bar chart that counts how many readings landed in each narrow range of values. A hump builds up in the middle and tails off on both sides.
+
+Two numbers describe the pile:
+
+- The **mean** is the average of all the readings: where the pile is centred.
+- The **standard deviation**, written **σ** (sigma), is how spread out the readings are: roughly, how far a typical reading lands from the mean.
+
+Drag the noise slider. The pile gets wider or narrower, but it stays centred on the true 2 m. Noise on its own doesn't push readings one way more than the other.
+
+---
+
+## The *bell* curve
+
+The shape of that pile has a name: the **Gaussian**, also called the **normal distribution** or the bell curve. The blue curve on the histogram is one. A Gaussian is pinned down by only two numbers, its mean and its σ, and it always has the same proportions:
+
+- about 68% of readings land within 1σ of the mean,
+- about 95% land within 2σ,
+- almost all of them, 99.7%, land within 3σ.
+
+So "σ = 1 cm" is a compact promise: about two readings in three are within 1 cm of the mean, and only about one in twenty is more than 2 cm off. Check it on ten thousand simulated readings:
+
+```python run title="Check the 68–95 rule"
+import numpy as np
+
+rng = np.random.default_rng(1)
+readings = 2.0 + rng.normal(0, 0.01, 10_000)   # 10,000 readings, sigma = 1 cm
+
+mean = np.mean(readings)
+sigma = np.std(readings)
+print(f"mean  = {mean:.4f} m")
+print(f"sigma = {sigma * 100:.2f} cm")
+for k in [1, 2, 3]:
+    inside = np.mean(np.abs(readings - mean) <= k * sigma)
+    print(f"within {k} sigma: {inside:.1%}")
+```
+
+<Quiz
+  question="A lidar's datasheet says its range noise has σ = 3 cm. Roughly what fraction of its readings are more than 6 cm from the mean?"
+  options={["About 32%", "About 5%", "About 0.3%", "None: 6 cm is the limit"]}
+  answer={1}
+  feedback={["That's the fraction outside 1σ (3 cm).", null, "That's the fraction outside 3σ (9 cm).", "A Gaussian has no hard limit. Big errors are rare, not impossible."]}
+  explain="6 cm is 2σ. About 95% of readings are within 2σ, so about 5% are further out."
+/>
+
+<UnderTheHood title="Mean, σ and variance in code">
+For readings $z_1, \dots, z_N$:
+
+$$
+\bar z = \frac{1}{N}\sum_{i=1}^{N} z_i
+\qquad
+\sigma = \sqrt{\frac{1}{N}\sum_{i=1}^{N} (z_i - \bar z)^2}
+$$
+
+In NumPy these are `np.mean(z)` and `np.std(z)`. The square of σ, $\sigma^2$, is called the **variance**. It's less intuitive than σ (its units are metres squared), but variances are what you add and divide when you combine estimates, so you'll meet it a lot from lesson 3 onwards. A sensor with σ = 2 cm has a variance of 4 cm², or 0.0004 m².
+</UnderTheHood>
+
+<DeepDive title="Why bell curves, and when they lie">
+The **central limit theorem** says that if an error is the sum of many small, independent effects (electrical noise, tiny vibrations, timing jitter, air currents), the total is close to Gaussian, whatever each effect looks like on its own. That's why the bell curve turns up so often in sensors.
+
+The Gaussian density with mean $\mu$ and standard deviation $\sigma$ is
+
+$$
+p(z) = \frac{1}{\sigma\sqrt{2\pi}}\exp\!\left(-\frac{(z-\mu)^2}{2\sigma^2}\right)
+$$
+
+Real sensors break the assumption in a few common ways. A lidar beam that hits glass or a mirror can return a reading metres off: an **outlier**, far rarer than a Gaussian would allow at that distance but much more common than "never". Readings can be **quantised** to the sensor's resolution. And noise is often **correlated** in time: a slowly drifting temperature shifts many readings in a row the same way. Robust estimators and outlier rejection (for example, ignoring readings more than 3σ from what you expected) exist because of the first one.
+</DeepDive>
+
+---
+
+## Noise or *bias*?
+
+Now give the sensor a bias. Before you try it, guess.
+
+<Predict
+  question="This sensor reads 3 cm long (bias) and has σ = 1 cm of noise. You average 1000 readings. How far from the true distance is the average?"
+  min={0}
+  max={5}
+  step={0.1}
+  unit=" cm"
+  answer={3}
+  tolerance={0.3}
+  explain="About 3 cm. A thousand readings average out the noise almost completely, but every one of them is 3 cm long, so their average is too."
+/>
+
+<NoisyRange showBias initialBias={3} />
+
+The pile is as narrow as before, but centred in the wrong place. A thousand readings agree beautifully with each other and are all 3 cm wrong. Averaging squeezes out noise. It can't touch bias, because bias doesn't average to zero.
+
+The fix for bias is **calibration**: measure something you already know, such as a wall at exactly 2 m. The mean of those readings minus the true distance is the bias. Subtract it from every reading from then on. Press **Calibrate** in the visual and watch the pile move back onto the truth.
+
+<KeyIdea>
+Averaging beats *noise*. Only calibration beats bias.
+</KeyIdea>
+
+<UnderTheHood title="Calibration on real robots">
+Bias is rarely a single number that stays put. A range sensor can have an **offset** (always 3 cm long) and a **scale error** (1% long, so 3 cm at 3 m but 6 cm at 6 m); you calibrate both by measuring at two or more known distances and fitting a line. Gyroscopes in an IMU have a bias that changes with temperature, so many robots hold still for a second or two at start-up and average the gyro to measure it. Cameras get calibrated with a printed checkerboard. And because biases drift, good systems recalibrate, or estimate the bias as they go. The Kalman filter at the end of this chapter can do that too.
+</UnderTheHood>
+
+---
+
+## Averaging, in *code*
+
+How much does averaging help? Average more and more readings from the biased sensor and watch two things: how far off the average is, and how much it still wobbles.
+
+```python run title="Average more readings"
+import numpy as np
+
+rng = np.random.default_rng(3)
+true_distance = 2.0
+bias, sigma = 0.03, 0.01           # 3 cm long, 1 cm of noise
+
+for n in [1, 4, 16, 100]:
+    # 2000 experiments, each averaging n readings
+    averages = true_distance + bias + rng.normal(0, sigma, (2000, n)).mean(axis=1)
+    errors = averages - true_distance
+    print(f"average of {n:>3} readings: off by {errors.mean() * 100:.2f} cm, give or take {errors.std() * 100:.2f} cm")
+```
+
+The wobble shrinks: four times as many readings halves it, a hundred readings cut it tenfold. The 3 cm stays exactly where it is.
+
+Now write the calibration step yourself.
+
+```python exercise title="estimate_bias(readings, true_distance)" hint="The bias is the mean of the readings minus the true distance: np.mean(readings) - true_distance."
+import numpy as np
+
+def estimate_bias(readings, true_distance):
+    # readings were taken at a known true_distance; return the sensor's bias in metres
+    ...
+```
+
+```python tests
+import numpy as np
+assert abs(estimate_bias([2.03, 2.03, 2.03], 2.0) - 0.03) < 1e-9, "three readings of 2.03 m at a true 2.00 m: the bias should be 0.03 m"
+assert abs(estimate_bias([0.98, 1.00, 1.02], 1.0)) < 1e-9, "readings centred on the truth mean no bias (0.0)"
+assert estimate_bias([1.45, 1.47], 1.5) < 0, "a sensor that reads short has a negative bias"
+_r = np.random.default_rng(0).normal(1.53, 0.01, 500)
+assert abs(estimate_bias(_r, 1.5) - 0.03) < 0.003, "with 500 noisy readings the estimate should land within 3 mm of the real 3 cm bias"
+```
+
+```python solution
+import numpy as np
+
+def estimate_bias(readings, true_distance):
+    return float(np.mean(readings)) - true_distance
+```
+
+```python run title="Calibrate, then use the sensor"
+rng = np.random.default_rng(5)
+# calibration: park the robot exactly 1.5 m from a wall and take 200 readings
+calibration = 1.5 + 0.03 + rng.normal(0, 0.01, 200)
+b = estimate_bias(calibration, 1.5)
+print(f"estimated bias: {b * 100:.2f} cm")
+
+# later, out in the world, at a true distance of 0.8 m
+for r in 0.8 + 0.03 + rng.normal(0, 0.01, 5):
+    print(f"raw {r:.3f} m   corrected {r - b:.3f} m")
+```
+
+The corrected readings still wobble by about a centimetre, but now around the true 0.8 m instead of around 0.83 m.
+
+<DeepDive title="Why the wobble shrinks like 1/√N">
+If $N$ readings have independent noise with variance $\sigma^2$, their sum has variance $N\sigma^2$ (variances of independent errors add). Dividing by $N$ to get the mean divides the variance by $N^2$, so the mean's variance is $\sigma^2/N$ and its standard deviation is
+
+$$
+\sigma_{\bar z} = \frac{\sigma}{\sqrt N}
+$$
+
+That's the **standard error of the mean**. Halving it costs four times the readings, which is why taking more and more readings runs out of steam. And the word *independent* matters: if the noise is correlated in time (a slow drift), neighbouring readings share the same error and averaging them helps far less than $1/\sqrt N$ suggests.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Every **measurement** is the true value plus **bias** (the same every time) plus **noise** (random each time).
+- Many readings of one thing pile up into a **Gaussian** bell curve, described by its **mean** and **standard deviation σ**. About 68% land within 1σ, 95% within 2σ.
+- Averaging $N$ readings shrinks the noise by $\sqrt N$, but leaves the bias untouched.
+- **Calibration** against something you already know measures the bias so you can subtract it.
+
+</Recap>
+
+Next: a moving robot can't stop for a thousand readings, so how do you clean up a stream of them, one at a time?

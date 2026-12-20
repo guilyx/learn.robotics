@@ -1,0 +1,236 @@
+## A belief with *error bars*
+
+So far, an estimate has been one number: "the wall is 2.004 m away". A robot that wants to fuse things properly needs to know one more number: how sure it is.
+
+So instead of a single guess, the robot keeps a **belief**: a bell curve over where it might be. A Gaussian belief needs only two numbers:
+
+- the **mean** $\hat x$: the best guess, "I'm at 3.0 m",
+- the **variance** $P$: how unsure it is. "Give or take 0.2 m" means σ = 0.2 m, so $P$ = 0.04 m².
+
+A **Kalman filter** keeps that belief up to date as the robot moves and measures, with two steps, repeated forever:
+
+1. **Predict**: the robot moves. Shift the belief by the move, and widen it, because moves are never exact.
+2. **Update**: a measurement arrives. Fuse the belief with it, exactly as you fused two sensors in the last lesson. The belief narrows.
+
+In this lesson's visuals, a predicted belief is violet (uncertainty that has grown), a measurement is blue, and the belief after fusing is orange.
+
+<Analogy title="A ship's navigator">
+Before satellite navigation, a navigator kept the ship's position on a chart by **dead reckoning**: "we've sailed 10 km north-east since the last fix, so we're about here". The longer since the last fix, the wider the circle of doubt they drew. Then a lighthouse came into view, its bearing gave a fix, and the circle shrank again. Predict, update.
+</Analogy>
+
+```python setup
+import numpy as np
+
+# A robot drives along a corridor and knows the speed it commanded.
+_rng = np.random.default_rng(7)
+dt = 0.1
+t = np.arange(0, 10 + dt / 2, dt)
+speed = 0.6 * np.clip(t - 1, 0, 1) - 0.6 * np.clip(t - 7, 0, 1)   # speed up, cruise, brake
+slip, sigma_z = 0.02, 0.25          # wheels slip by 2 cm a step; sensor sigma = 25 cm
+_x, truth, readings = 0.0, [], []
+for _k in range(len(t)):
+    if _k > 0:
+        _x = _x + speed[_k - 1] * dt + _rng.normal(0, slip)
+    truth.append(_x)
+    readings.append(_x + _rng.normal(0, sigma_z))
+truth, readings = np.array(truth), np.array(readings)
+```
+
+---
+
+## Predict: move and *blur*
+
+The robot is on a straight track and its belief is "1.0 m, give or take 0.1 m". It tells its wheels to drive 1 m. Where is it now?
+
+Probably about 2.0 m. But wheels slip a little, so it's less sure than before. The predict step does exactly that:
+
+$$
+\hat x \leftarrow \hat x + u \qquad\qquad P \leftarrow P + Q
+$$
+
+$u$ is the move it commanded (1 m here). $Q$ is the **process noise**: the variance of how much a move can go wrong. The mean shifts by the move; the variance grows by $Q$.
+
+<Kalman1D mode="predict" />
+
+Press Predict a few times. With nothing to measure, each move adds a little more doubt. After eight moves, with 25 cm of slip per move, the robot only knows its position to about ±0.7 m. Predicting alone always spreads out: it's the drift of dead reckoning.
+
+<UnderTheHood title="Why the variances add">
+Before the move, the robot's error has variance $P$. The move adds a new, independent error with variance $Q$. When you add independent errors, their **variances** add, not their σ's (the same fact behind the $1/\sqrt N$ in lesson 1). So the new σ is $\sqrt{\sigma_\text{before}^2 + \sigma_\text{move}^2}$. Starting at σ = 0.1 m with 0.25 m per move: after one move $\sqrt{0.01 + 0.0625} \approx 0.27$ m, after eight $\sqrt{0.01 + 8 \times 0.0625} \approx 0.71$ m. It grows like the square root of the number of moves.
+</UnderTheHood>
+
+```python exercise title="kf_predict(x, P, u, Q)" hint="Return (x + u, P + Q)."
+def kf_predict(x, P, u, Q):
+    # x, P: the belief (mean, variance). u: the commanded move. Q: process noise variance.
+    # return the predicted (x, P)
+    ...
+```
+
+```python tests
+x, P = kf_predict(1.0, 0.01, 1.0, 0.0625)
+assert abs(x - 2.0) < 1e-9, "moving 1 m from 1.0 m should predict 2.0 m"
+assert abs(P - 0.0725) < 1e-9, "the variance should grow by Q: 0.01 + 0.0625 = 0.0725"
+x, P = kf_predict(5.0, 0.2, -0.5, 0.0)
+assert abs(x - 4.5) < 1e-9 and abs(P - 0.2) < 1e-9, "a backwards move of 0.5 m with Q = 0 should give (4.5, 0.2)"
+```
+
+```python solution
+def kf_predict(x, P, u, Q):
+    return x + u, P + Q
+```
+
+---
+
+## Update: measure and *sharpen*
+
+Now a range sensor reads the robot's position: $z$, with noise variance $R$. The robot has two opinions about where it is, its prediction ($\hat x$, $P$) and the measurement ($z$, $R$), and it fuses them exactly as in the last lesson:
+
+$$
+K = \frac{P}{P + R} \qquad \hat x \leftarrow \hat x + K\,(z - \hat x) \qquad P \leftarrow (1 - K)\,P
+$$
+
+$K$ is the **Kalman gain**: how far to move from the prediction towards the measurement. The difference $z - \hat x$, how much the measurement surprised the robot, is called the **innovation**.
+
+- Unsure prediction, good sensor ($P \gg R$): $K$ is near 1. Trust the measurement.
+- Confident prediction, poor sensor ($P \ll R$): $K$ is near 0. Mostly ignore it.
+
+Either way the new $P$ is smaller than both $P$ and $R$: the belief sharpens.
+
+<Quiz
+  question="The robot's prediction has σ = 0.3 m (P = 0.09 m²). Its sensor has σ = 0.1 m (R = 0.01 m²). What is the Kalman gain K?"
+  options={["0.1", "0.25", "0.75", "0.9"]}
+  answer={3}
+  feedback={["That's R / (P + R), the share the prediction keeps. K is the share the measurement gets.", "That's 0.1 / (0.3 + 0.1), with σ's instead of variances, and the wrong way up.", "That's 0.3 / (0.3 + 0.1), using σ's instead of variances. Square them first.", null]}
+  explain="K = P / (P + R) = 0.09 / (0.09 + 0.01) = 0.9. The sensor is much better than the prediction, so the new estimate moves 90% of the way to the measurement."
+/>
+
+```python exercise title="kf_update(x, P, z, R)" hint="K = P / (P + R). The new mean is x + K * (z - x) and the new variance is (1 - K) * P. Return both."
+def kf_update(x, P, z, R):
+    # x, P: the predicted belief. z: the measurement. R: its noise variance.
+    # return the updated (x, P)
+    ...
+```
+
+```python tests
+x, P = kf_update(3.0, 0.05, 3.5, 0.05)
+assert abs(x - 3.25) < 1e-9, "equal trust (P = R) should land halfway between 3.0 and 3.5"
+assert abs(P - 0.025) < 1e-9, "equal trust should halve the variance, to 0.025"
+x, P = kf_update(2.0, 0.09, 3.0, 0.01)
+assert abs(x - 2.9) < 1e-9, "with K = 0.9 you should move 90% of the way from 2.0 to 3.0"
+assert abs(P - 0.009) < 1e-9, "the new variance should be (1 - 0.9) * 0.09 = 0.009"
+x, P = kf_update(2.0, 1e-9, 9.0, 1.0)
+assert abs(x - 2.0) < 1e-6, "a near-certain prediction should barely move for a noisy measurement"
+```
+
+```python solution
+def kf_update(x, P, z, R):
+    K = P / (P + R)
+    return x + K * (z - x), (1 - K) * P
+```
+
+---
+
+## Predict, update, *repeat*
+
+That's the whole filter. Here it is running. The robot starts out thinking it's at 1.5 m, give or take 0.5 m. It's really at 1.0 m.
+
+<Kalman1D />
+
+Press Predict, then Measure, and repeat, or press Auto. Watch three things:
+
+- The first measurement drags the belief most of the way to the reading: the robot started unsure, so $K$ is large (0.76).
+- The violet prediction is always wider than the orange belief before it, and the orange belief after measuring is always narrower than both the violet and the blue.
+- After three or four rounds the widths stop changing. With the starting settings, each move widens the belief to about ±29 cm and each measurement shrinks it back to about ±21 cm, and $K$ settles near 0.48. Growing and shrinking have come into balance.
+
+Now slide the sensor noise up to 1 m. $K$ drops and the belief leans on its predictions. Slide it down to 0.05 m and $K$ is close to 1: the belief jumps to each reading.
+
+<KeyIdea>
+A Kalman filter is *fusion, repeated*: predict with the motion, fuse with the measurement, again and again.
+</KeyIdea>
+
+<UnderTheHood title="A filter that picks its own α">
+Compare the update with the exponential filter from lesson 2:
+
+$$
+\hat x \leftarrow \hat x + K\,(z - \hat x) \qquad \text{vs.} \qquad \hat x \leftarrow \hat x + \alpha\,(z - \hat x)
+$$
+
+Same shape. Two differences make the Kalman filter better. First, it predicts before blending, so it doesn't lag a moving robot. Second, it works out its own α. Early on, when $P$ is large, $K$ is large and the filter learns quickly from the readings; once it's confident, $K$ shrinks and it smooths hard. When $Q$ and $R$ stay fixed, $K$ settles to a constant, and the filter becomes a predict-then-blend exponential filter whose α was chosen for you, from the noise levels.
+</UnderTheHood>
+
+---
+
+## Ten seconds of *driving*
+
+Put your two functions in a loop. A robot drives along a corridor: it speeds up, cruises at 0.6 m/s and brakes, and it knows the speed it commanded. Its wheels slip by about 2 cm each step and its range sensor has σ = 25 cm.
+
+```python run title="Your Kalman filter, for ten seconds"
+import numpy as np
+import matplotlib.pyplot as plt
+
+# Already simulated for you: times t (0 to 10 s, every dt = 0.1 s), the commanded
+# speed at each step, the true positions (truth) and the sensor readings.
+x_hat, P = 0.5, 0.5**2               # first guess: 0.5 m, give or take 0.5 m
+estimates, sigmas, gains = [], [], []
+for k in range(len(t)):
+    if k > 0:
+        x_hat, P = kf_predict(x_hat, P, speed[k - 1] * dt, slip**2)
+    gains.append(P / (P + sigma_z**2))
+    x_hat, P = kf_update(x_hat, P, readings[k], sigma_z**2)
+    estimates.append(x_hat)
+    sigmas.append(np.sqrt(P))
+
+estimates, sigmas = np.array(estimates), np.array(sigmas)
+rms = lambda e: np.sqrt(np.mean(e**2))
+print(f"raw readings are off by {rms(readings - truth) * 100:.1f} cm")
+print(f"the Kalman filter is off by {rms(estimates - truth) * 100:.1f} cm")
+print(f"K went from {gains[0]:.2f} to {gains[-1]:.2f}")
+
+plt.plot(t, readings, ".", label="readings")
+plt.plot(t, truth, label="true position")
+plt.plot(t, estimates, label="Kalman estimate")
+plt.fill_between(t, estimates - 2 * sigmas, estimates + 2 * sigmas, alpha=0.25, label="± 2σ")
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.legend()
+plt.title("A 1D Kalman filter")
+plt.show()
+```
+
+The readings are off by about 23 cm, the filter by about 6 cm: four times better, and it doesn't lag when the speed changes. Here's the same kind of run to play with. The sliders change what the filter *assumes* about the noise; the real noise stays the same.
+
+<KalmanOverTime />
+
+Make Q tiny and the filter trusts its motion model too much: it's smooth but slow to notice slips. Make Q large and it chases every reading. The error is lowest when the filter's assumptions are close to the real noise. Then switch on the comparison: an exponential filter with the same final α as the Kalman filter is as smooth, but without a prediction it trails far behind while the robot cruises, and ends up off by about 55 cm.
+
+<DeepDive title="The Kalman filter in full">
+Real robots track several numbers at once (position and velocity, or $x$, $y$, $\theta$), so the belief is a multivariate Gaussian: a mean vector $\hat{\mathbf x}$ and a **covariance matrix** $\mathbf P$. The equations are the same five lines in matrix form:
+
+$$
+\begin{aligned}
+\hat{\mathbf x} &\leftarrow \mathbf F\,\hat{\mathbf x} + \mathbf B\,\mathbf u \\
+\mathbf P &\leftarrow \mathbf F\,\mathbf P\,\mathbf F^\top + \mathbf Q \\
+\mathbf K &= \mathbf P\,\mathbf H^\top (\mathbf H\,\mathbf P\,\mathbf H^\top + \mathbf R)^{-1} \\
+\hat{\mathbf x} &\leftarrow \hat{\mathbf x} + \mathbf K\,(\mathbf z - \mathbf H\,\hat{\mathbf x}) \\
+\mathbf P &\leftarrow (\mathbf I - \mathbf K\,\mathbf H)\,\mathbf P
+\end{aligned}
+$$
+
+$\mathbf F$ is the motion model, $\mathbf B$ maps commands into it, and $\mathbf H$ says which parts of the state the sensor sees. Set every matrix to the number 1 and you get exactly the 1D filter from this lesson. The off-diagonal terms of $\mathbf P$ are what let a filter estimate things it never measures: the project uses them to get a cart's velocity from position readings alone.
+
+Rudolf Kálmán published the filter in 1960, and within a few years it was navigating the Apollo spacecraft to the Moon. If the models are linear and the noise is Gaussian, the Kalman filter's belief is the exact Bayesian answer; if the noise isn't Gaussian, it's still the best estimator that's a linear function of the measurements. Robots turn, so their motion involves $\cos\theta$ and isn't linear; the **extended** Kalman filter (EKF) handles that by linearising at each step, and the **unscented** Kalman filter (UKF) by pushing a few sample points through the real model. When the belief isn't one bump at all ("I'm in one of these two corridors"), you need the histogram and particle filters of the Localization chapter.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **belief** is a Gaussian: a best guess $\hat x$ and a variance $P$ saying how unsure it is.
+- **Predict**: $\hat x \leftarrow \hat x + u$, $P \leftarrow P + Q$. Moving shifts the belief and widens it by the **process noise** $Q$.
+- **Update**: $K = P/(P+R)$, $\hat x \leftarrow \hat x + K(z - \hat x)$, $P \leftarrow (1-K)P$. Measuring pulls the belief towards $z$ and narrows it.
+- The **Kalman gain** $K$ is the blend from sensor fusion, worked out fresh each step. Because it predicts first, the filter smooths without lagging.
+
+</Recap>
+
+Next: the project. You'll write a Kalman filter with matrices that tracks a cart's position and its speed, from position readings alone.

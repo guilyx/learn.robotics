@@ -1,0 +1,209 @@
+## One reading at a *time*
+
+A robot standing still can take a thousand readings and average them. A moving robot can't: by the time it has collected them, it's somewhere else. It gets one new reading per loop, and it needs its best guess right now.
+
+A **filter** is a rule that takes readings one at a time and keeps a running **estimate** that's cleaner than any single reading. Estimates are often written with a hat, $\hat x$ ("x hat"), to tell them apart from the true value $x$.
+
+The simplest filter is the **moving average**: keep the last few readings and average them. Each loop, the oldest reading drops out and the newest comes in. How many readings you keep is the **window**.
+
+<SmoothingLag filters="ma" />
+
+This robot waits in front of a wall for 4 s, then backs away at 0.3 m/s. Its cheap range sensor reads 10 times a second, with σ = 10 cm of noise. Slide the window. One reading is no filter at all. A window of 20 smooths the noise down to about 2 cm while the robot waits, but once it moves, the estimate trails nearly 30 cm behind. Drag through time to see the gap.
+
+---
+
+## Why averages *lag*
+
+While the robot waits, every reading in the window is a reading of the same distance, so averaging them only removes noise.
+
+Once it moves, the readings in the window were taken at different places. A window of 10 readings, 0.1 s apart, holds readings from 0 to 0.9 s old: on average 0.45 s old. So the average tells you where the robot was about 0.45 s ago. At 0.3 m/s, that's 0.45 × 0.3 = 0.135 m, or 13.5 cm behind.
+
+That gap is **lag**, and every filter that smooths by averaging the past has it. The more past you average, the smoother the estimate and the bigger the lag.
+
+<Quiz
+  question="A moving average keeps the last 30 readings, taken 10 times a second. Roughly how old is the position it reports?"
+  options={["0.1 s", "1.5 s", "3 s", "30 s"]}
+  answer={1}
+  feedback={["That's the time between readings. The window holds 3 s of them.", null, "The oldest reading is about 3 s old, but the newest is fresh. The average sits in the middle.", "30 is the number of readings, not seconds."]}
+  explain="The readings are 0 to 2.9 s old, 1.45 s on average. A slow-moving robot hardly notices; a fast one is reported well behind where it really is."
+/>
+
+<Analogy title="News that's a day old">
+Reading yesterday's newspaper is calm and well checked, but it's yesterday's news. A live feed is up to the second, but full of rumours that turn out wrong. A filter picks a point between the two: how much checking (smoothing) you'll trade for how late the news arrives (lag).
+</Analogy>
+
+---
+
+## A filter with one *number*
+
+A moving average has to remember its whole window. There's a filter that remembers only one number, its current estimate, and smooths as well. Each time a reading $z$ arrives:
+
+$$
+\hat x \leftarrow \hat x + \alpha\,(z - \hat x)
+$$
+
+In words: look at how far the new reading is from your estimate, $z - \hat x$, and move a fraction **α** (alpha) of the way towards it.
+
+- α = 1 moves all the way: the estimate is the latest reading, noise and all.
+- α = 0.1 moves a tenth of the way: one odd reading barely nudges it.
+
+This is the **exponential filter** (also called an exponential moving average). The name comes from how it weights the past: the latest reading counts α, the one before α(1 − α), the one before that α(1 − α)², and so on, shrinking exponentially. It's the most common **low-pass filter** in robotics: it lets slow changes through and blocks fast wiggles.
+
+```python exercise title="exp_filter(readings, alpha)" hint="Start with x_hat = readings[0]. For each z in readings: x_hat = x_hat + alpha * (z - x_hat), then append x_hat to a list. Return the list."
+def exp_filter(readings, alpha):
+    # return a list with one estimate per reading
+    estimates = []
+    x_hat = readings[0]
+    for z in readings:
+        ...
+    return estimates
+```
+
+```python tests
+assert exp_filter([1.0, 1.0, 1.0], 0.5) == [1.0, 1.0, 1.0], "steady readings should give a steady estimate"
+assert len(exp_filter([3.0, 1.0, 4.0, 1.0, 5.0], 0.3)) == 5, "return one estimate per reading"
+assert exp_filter([0.0, 10.0], 0.5) == [0.0, 5.0], "with alpha = 0.5, a jump from 0 to 10 should move the estimate halfway, to 5"
+assert exp_filter([2.0, 4.0, 4.0], 1.0) == [2.0, 4.0, 4.0], "alpha = 1 should follow the readings exactly"
+_e = exp_filter([0.0, 10.0, 10.0], 0.1)
+assert abs(_e[1] - 1.0) < 1e-9 and abs(_e[2] - 1.9) < 1e-9, "with alpha = 0.1, 0 then 10, 10 should give 0, 1.0, 1.9"
+```
+
+```python solution
+def exp_filter(readings, alpha):
+    estimates = []
+    x_hat = readings[0]
+    for z in readings:
+        x_hat = x_hat + alpha * (z - x_hat)
+        estimates.append(x_hat)
+    return estimates
+```
+
+---
+
+## Smooth or *quick*: pick one
+
+Same robot, now with your exponential filter. First, a guess.
+
+<Predict
+  question="With α = 0.1, readings 10 times a second and the robot backing away at 0.3 m/s, how far behind the robot does the estimate settle?"
+  min={0}
+  max={60}
+  step={1}
+  unit=" cm"
+  answer={27}
+  tolerance={6}
+  explain="27 cm. With α = 0.1 the filter's memory reaches back about 0.9 s on average, and the robot covers 27 cm in that time."
+/>
+
+<SmoothingLag initialAlpha={0.1} hideLag />
+
+Slide α. Big α follows the robot closely but passes on most of the noise. Small α is calm while the robot waits but falls further and further behind once it moves. Switch to the moving average and you'll find the same trade-off: a window of about $2/\alpha - 1$ readings behaves almost exactly like an exponential filter with that α.
+
+<KeyIdea>
+A filter that only looks at the past can be *smooth* or quick, not both.
+</KeyIdea>
+
+---
+
+## Noise against lag, in *numbers*
+
+Measure both costs properly: the noise on a robot that's parked for 100 s, and the lag on one that backs away for 30 s.
+
+```python run title="The price of smoothing"
+import numpy as np
+
+rng = np.random.default_rng(0)
+dt = 0.1
+# a robot parked for 100 s, read 10 times a second with sigma = 10 cm
+parked = 1.0 + rng.normal(0, 0.1, 1000)
+# a robot backing away at 0.3 m/s for 30 s
+t = np.arange(0, 30, dt)
+driving = 1.0 + 0.3 * t
+driving_readings = driving + rng.normal(0, 0.1, len(t))
+
+print("alpha   noise left   lag behind")
+for alpha in [1.0, 0.5, 0.3, 0.2, 0.1, 0.05]:
+    noise = np.std(exp_filter(parked, alpha)[100:])      # skip the first 10 s
+    est = np.array(exp_filter(driving_readings, alpha))
+    lag = np.mean(driving[150:] - est[150:])             # the last 15 s
+    print(f"{alpha:5.2f}   {noise * 100:7.1f} cm   {lag * 100:7.1f} cm")
+```
+
+Cutting the noise roughly in half is cheap: about 3 cm of lag. Getting it down to about 1.5 cm costs nearly 60 cm of lag. Which point is right depends on the robot: a slow lawnmower can afford a lot of smoothing, a drone dodging a branch can't.
+
+<UnderTheHood title="The formulas behind the table">
+For readings with noise σ taken every $dt$, from a robot moving at speed $v$, once the filter has settled:
+
+| | Noise left | Lag |
+| --- | --- | --- |
+| Moving average of $N$ | $\sigma / \sqrt{N}$ | $v\,dt\,(N-1)/2$ |
+| Exponential, α | $\sigma\sqrt{\alpha/(2-\alpha)}$ | $v\,dt\,(1-\alpha)/\alpha$ |
+
+With σ = 10 cm, $dt$ = 0.1 s, $v$ = 0.3 m/s and α = 0.1, that's 2.3 cm of noise and 27 cm of lag: the numbers the visual shows, and close to what the simulation in the table measured. Setting the two noise formulas equal gives $N \approx 2/\alpha - 1$, the window that matches a given α.
+
+The exponential filter is often written with a **time constant** τ instead of α: $\alpha = dt / (\tau + dt)$. Then τ is roughly how long, in seconds, the filter takes to catch up with a sudden change, whatever the loop rate.
+</UnderTheHood>
+
+<DeepDive title="Low-pass filters and cut-off frequencies">
+Signal processing describes filters by what they do to different **frequencies**. A slow change (the robot moving) is low frequency; sensor noise that flips sign every reading is high frequency. The exponential filter passes low frequencies and attenuates high ones: it's a discrete version of the RC circuit in electronics, a first-order low-pass filter with cut-off frequency
+
+$$
+f_c = \frac{1}{2\pi\tau}
+$$
+
+Below $f_c$ signals pass almost untouched; above it they're cut by a factor that grows with frequency. Lag is the phase delay this inevitably adds. Higher-order filters (Butterworth, for example) cut noise more sharply for the same lag, and the moving average is a **finite impulse response** filter, while the exponential filter is **infinite impulse response**: in principle every past reading still has a tiny weight. None of them escape the basic trade-off, because none of them know anything about how the robot moves.
+</DeepDive>
+
+---
+
+## Beat the lag: *predict*
+
+The robot isn't a mystery to itself. It knows it was told to back away at 0.3 m/s. So before blending in each new reading, it can first move its estimate by the distance it expects to have driven, $v \times dt$, and only then blend:
+
+$$
+\hat x \leftarrow \hat x + v\,dt \qquad \text{then} \qquad \hat x \leftarrow \hat x + \alpha\,(z - \hat x)
+$$
+
+```python run title="Predict, then blend"
+import numpy as np
+
+dt = 0.1
+t = np.arange(0, 12 + dt / 2, dt)
+truth = np.where(t < 4, 1.0, 1.0 + 0.3 * (t - 4))
+speed = np.where(t < 4, 0.0, 0.3)              # the speed the robot was told to drive
+readings = truth + np.random.default_rng(21).normal(0, 0.1, len(t))
+
+plain, with_motion = [], []
+a = b = readings[0]
+for z, v in zip(readings, speed):
+    a = a + 0.1 * (z - a)                       # plain exponential filter
+    b = b + v * dt                              # first move the estimate with the robot...
+    b = b + 0.1 * (z - b)                       # ...then blend in the reading
+    plain.append(a)
+    with_motion.append(b)
+
+late = t >= 9
+print(f"plain filter lags by     {np.mean(truth[late] - np.array(plain)[late]) * 100:.0f} cm")
+print(f"predict-then-blend lags  {np.mean(truth[late] - np.array(with_motion)[late]) * 100:.0f} cm")
+```
+
+Same α, same smoothness, and the lag drops from 28 cm to about 1 cm. Using a **model** of how the robot moves breaks the trade-off. That is the whole idea of the Kalman filter, two lessons from now: predict with the model, then correct with the measurement.
+
+<KeyIdea>
+Smoothing alone lags. *Predict* with what you know about the motion, then smooth.
+</KeyIdea>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **filter** turns a stream of noisy readings into a running **estimate** $\hat x$, one reading at a time.
+- The **moving average** averages the last $N$ readings. The **exponential filter** $\hat x \leftarrow \hat x + \alpha(z - \hat x)$ keeps only one number.
+- Smoothing costs **lag**: the estimate trails a moving robot, more the smoother it is.
+- Predicting the motion before blending in the reading removes most of the lag.
+
+</Recap>
+
+Next: blending works between two sensors too. How much should you trust each one?

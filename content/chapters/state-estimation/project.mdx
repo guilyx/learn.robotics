@@ -1,0 +1,470 @@
+## Project: Track a *cart*
+
+<Brief
+  goal="Write a Kalman filter that tracks a cart's position and speed from noisy position readings alone."
+  time="30 min"
+  skills={["NumPy", "Matrices", "Predict and update", "Tuning Q"]}
+>
+
+A cart rolls along a straight track at about half a metre per second, nudged by small random pushes. A camera above the track reports its position ten times a second, with σ = 50 cm of noise. Nothing measures its speed. You'll simulate the cart, write the predict and update steps with matrices, and find out how much better than the camera you can do, for the position and for the speed you never measure.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import numpy as np
+
+DT = 0.1           # s between readings (10 a second)
+STEPS = 150        # 15 s of tracking
+ACCEL_STD = 0.3    # m/s², how hard the random pushes are
+MEAS_STD = 0.5     # m, noise on each position reading
+START = (0.0, 0.5) # the cart starts at 0 m, rolling at 0.5 m/s
+
+# Reference versions, used by the tests to check your answers.
+def _ref_simulate(steps=STEPS, seed=0):
+    rng = np.random.default_rng(seed)
+    accels = rng.normal(0, ACCEL_STD, steps)
+    noise = rng.normal(0, MEAS_STD, steps)
+    x, v = START
+    xs, vs, zs = [], [], []
+    for k in range(steps):
+        x = x + v * DT + 0.5 * accels[k] * DT**2
+        v = v + accels[k] * DT
+        xs.append(x)
+        vs.append(v)
+        zs.append(x + noise[k])
+    return np.array(xs), np.array(vs), np.array(zs)
+
+_F = np.array([[1.0, DT], [0.0, 1.0]])
+_G = np.array([[0.5 * DT**2], [DT]])
+_Q = _G @ _G.T * ACCEL_STD**2
+_H = np.array([[1.0, 0.0]])
+_R = np.array([[MEAS_STD**2]])
+
+def _ref_predict(x, P, F, Q):
+    return F @ x, F @ P @ F.T + Q
+
+def _ref_update(x, P, z, H, R):
+    y = np.atleast_1d(z) - H @ x
+    S = H @ P @ H.T + R
+    K = P @ H.T @ np.linalg.inv(S)
+    return x + K @ y, (np.eye(len(x)) - K @ H) @ P
+
+def _ref_run(readings, x0, P0, F, H, Q, R):
+    x, P = np.array(x0, float), np.array(P0, float)
+    est, sig = [], []
+    for z in readings:
+        x, P = _ref_predict(x, P, F, Q)
+        x, P = _ref_update(x, P, z, H, R)
+        est.append(x)
+        sig.append(np.sqrt(np.diag(P)))
+    return np.array(est), np.array(sig)
+
+_xs, _vs, _zs = _ref_simulate()
+```
+
+---
+
+<Milestone n={1} title="Simulate the cart" />
+
+Every step of 0.1 s, the cart gets a random push: an acceleration $a$ drawn from a Gaussian with σ = `ACCEL_STD`. It moves like any body with constant acceleration over a short step:
+
+$$
+x \leftarrow x + v\,dt + \tfrac12 a\,dt^2 \qquad v \leftarrow v + a\,dt
+$$
+
+Then the camera reads the new position, plus Gaussian noise with σ = `MEAS_STD`. The random numbers are drawn for you, all at once, so everyone gets the same cart.
+
+```python exercise title="simulate_cart(steps=STEPS, seed=0)" hint="Inside the loop: a = accels[k]; x = x + v * DT + 0.5 * a * DT**2; v = v + a * DT (update x first, using the old v); then append x to positions, v to velocities and x + noise[k] to readings."
+import numpy as np
+
+def simulate_cart(steps=STEPS, seed=0):
+    rng = np.random.default_rng(seed)
+    accels = rng.normal(0, ACCEL_STD, steps)   # one random push per step
+    noise = rng.normal(0, MEAS_STD, steps)     # camera noise on each reading
+    x, v = START
+    positions, velocities, readings = [], [], []
+    for k in range(steps):
+        # move the cart one step with acceleration accels[k],
+        # then record x, v and the reading x + noise[k]
+        ...
+    return np.array(positions), np.array(velocities), np.array(readings)
+```
+
+```python tests
+import numpy as np
+_p, _v, _z = simulate_cart(5, seed=1)
+assert len(_p) == len(_v) == len(_z) == 5, "return three arrays with one value per step"
+_rp, _rv, _rz = _ref_simulate(5, seed=1)
+assert np.allclose(_v, _rv), "velocities don't match: each step, v = v + a * DT with a = accels[k]"
+assert np.allclose(_p, _rp), "positions don't match: x = x + v * DT + 0.5 * a * DT**2, using v from BEFORE this step's push"
+assert np.allclose(_z, _rz), "readings don't match: each reading is the new position plus noise[k]"
+_p, _v, _z = simulate_cart()
+assert np.allclose(_z, _zs), "with the defaults (150 steps, seed 0) you should get the same cart as the reference"
+```
+
+```python solution
+import numpy as np
+
+def simulate_cart(steps=STEPS, seed=0):
+    rng = np.random.default_rng(seed)
+    accels = rng.normal(0, ACCEL_STD, steps)
+    noise = rng.normal(0, MEAS_STD, steps)
+    x, v = START
+    positions, velocities, readings = [], [], []
+    for k in range(steps):
+        a = accels[k]
+        x = x + v * DT + 0.5 * a * DT**2
+        v = v + a * DT
+        positions.append(x)
+        velocities.append(v)
+        readings.append(x + noise[k])
+    return np.array(positions), np.array(velocities), np.array(readings)
+```
+
+```python run title="Meet the cart"
+import matplotlib.pyplot as plt
+
+positions, velocities, readings = simulate_cart()
+t = np.arange(1, STEPS + 1) * DT
+print(f"the cart ends at {positions[-1]:.2f} m; its speed wanders between {velocities.min():.2f} and {velocities.max():.2f} m/s")
+print(f"camera readings are off by {np.sqrt(np.mean((readings - positions)**2)) * 100:.1f} cm (root-mean-square)")
+
+plt.plot(t, readings, ".", label="camera readings")
+plt.plot(t, positions, label="true position")
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.legend()
+plt.title("The cart, and what the camera sees")
+plt.show()
+```
+
+Those readings are off by about 54 cm, as you'd expect from σ = 50 cm. That's the number to beat.
+
+---
+
+<Milestone n={2} title="Predict, with matrices" />
+
+The filter's belief now has two numbers: position and velocity. Stack them into a **state vector** $\mathbf x = [x, v]$. Its uncertainty is a 2×2 **covariance matrix** $\mathbf P$: the diagonal holds the variances of position and velocity, and the off-diagonal says how their errors move together.
+
+The cart's model, with no push, is "position grows by velocity × dt; velocity stays put". As a matrix:
+
+$$
+\mathbf F = \begin{bmatrix} 1 & dt \\ 0 & 1 \end{bmatrix}
+\qquad
+\mathbf F \mathbf x = \begin{bmatrix} x + v\,dt \\ v \end{bmatrix}
+$$
+
+The random pushes are the process noise. A push $a$ moves the cart by $\tfrac12 a\,dt^2$ and changes its speed by $a\,dt$, so $\mathbf Q$ is built from that pair:
+
+```python run title="The cart's model"
+F = np.array([[1.0, DT],
+              [0.0, 1.0]])
+G = np.array([[0.5 * DT**2],
+              [DT]])                 # how one push moves position and velocity
+Q = G @ G.T * ACCEL_STD**2           # process noise covariance
+print("F =\n", F)
+print("Q =\n", Q)
+```
+
+The predict step is the 1D one from the lesson, in matrix form. In NumPy, `@` multiplies matrices and `.T` transposes:
+
+$$
+\mathbf x \leftarrow \mathbf F\,\mathbf x \qquad \mathbf P \leftarrow \mathbf F\,\mathbf P\,\mathbf F^\top + \mathbf Q
+$$
+
+```python exercise title="predict(x, P, F, Q)" hint="Return F @ x and F @ P @ F.T + Q."
+def predict(x, P, F, Q):
+    # x: state vector [position, velocity]. P: 2x2 covariance.
+    # return the predicted (x, P)
+    ...
+```
+
+```python tests
+import numpy as np
+_x, _P = predict(np.array([1.0, 2.0]), np.zeros((2, 2)), _F, _Q)
+assert np.allclose(_x, [1.2, 2.0]), "at 2 m/s for 0.1 s, position 1.0 should become 1.2 and velocity stay 2.0"
+assert np.allclose(_P, _Q), "starting from P = 0, the predicted P should be exactly Q"
+_P0 = np.array([[0.04, 0.0], [0.0, 0.01]])
+_x, _P = predict(np.array([0.0, 0.5]), _P0, _F, _Q)
+_rx, _rP = _ref_predict(np.array([0.0, 0.5]), _P0, _F, _Q)
+assert np.allclose(_P, _rP), "P should become F @ P @ F.T + Q (check the transpose)"
+assert _P[0, 1] > 0, "uncertain velocity should make position uncertainty grow too: the off-diagonal should become positive"
+```
+
+```python solution
+def predict(x, P, F, Q):
+    return F @ x, F @ P @ F.T + Q
+```
+
+Now predict for 2 s without any readings, starting from a perfectly known cart:
+
+```python run title="Predicting alone"
+x = np.array([0.0, 0.5])
+P = np.zeros((2, 2))
+for k in range(1, 21):
+    x, P = predict(x, P, F, Q)
+    if k in (1, 5, 10, 20):
+        print(f"after {k * DT:.1f} s: position {x[0]:.2f} m ± {np.sqrt(P[0, 0]) * 100:4.1f} cm,"
+              f" velocity {x[1]:.2f} m/s ± {np.sqrt(P[1, 1]) * 100:4.1f} cm/s")
+```
+
+The doubt about velocity grows steadily, and position doubt grows faster and faster, because an uncertain velocity moves the cart an uncertain distance every step. After 2 s the position is only known to ±15.5 cm.
+
+---
+
+<Milestone n={3} title="Update, with matrices" />
+
+The camera sees position but not velocity. The matrix $\mathbf H$ picks out what the sensor sees, and $\mathbf R$ is its noise:
+
+```python run title="The camera's model"
+H = np.array([[1.0, 0.0]])     # the camera measures position only
+R = np.array([[MEAS_STD**2]])  # its noise variance
+```
+
+The update is the lesson's, in matrix form:
+
+$$
+\begin{aligned}
+\mathbf y &= \mathbf z - \mathbf H\,\mathbf x \\
+\mathbf S &= \mathbf H\,\mathbf P\,\mathbf H^\top + \mathbf R \\
+\mathbf K &= \mathbf P\,\mathbf H^\top\,\mathbf S^{-1} \\
+\mathbf x &\leftarrow \mathbf x + \mathbf K\,\mathbf y \\
+\mathbf P &\leftarrow (\mathbf I - \mathbf K\,\mathbf H)\,\mathbf P
+\end{aligned}
+$$
+
+- $\mathbf y$ is the innovation: how far the reading is from the position you predicted.
+- $\mathbf S$ is how unsure that predicted reading is: the matrix version of $P + R$.
+- $\mathbf K$ is the Kalman gain: the matrix version of $P / (P + R)$.
+
+$\mathbf K$ is now a column with two entries: how far to correct the position, and how far to correct the velocity, for each metre of surprise.
+
+```python exercise title="update(x, P, z, H, R)" hint="y = z - H @ x; S = H @ P @ H.T + R; K = P @ H.T @ np.linalg.inv(S); then return x + K @ y and (np.eye(len(x)) - K @ H) @ P."
+import numpy as np
+
+def update(x, P, z, H, R):
+    # z: the reading, as an array of one number, e.g. np.array([1.3])
+    # return the updated (x, P)
+    ...
+```
+
+```python tests
+import numpy as np
+_x, _P = update(np.array([1.0, 0.5]), np.diag([0.25, 0.01]), np.array([2.0]), _H, _R)
+assert np.allclose(_x, [1.5, 0.5]), "with P = R for position, the estimate should move halfway to the reading (1.5) and, with no correlation, leave velocity alone"
+assert np.allclose(_P, np.diag([0.125, 0.01])), "position variance should halve to 0.125; velocity's should stay 0.01"
+_P0 = np.array([[0.2, 0.05], [0.05, 0.3]])
+_x, _P = update(np.array([0.0, 0.0]), _P0, np.array([1.0]), _H, _R)
+_rx, _rP = _ref_update(np.array([0.0, 0.0]), _P0, np.array([1.0]), _H, _R)
+assert np.allclose(_x, _rx), "when position and velocity errors are correlated, a position reading should correct the velocity too"
+assert np.allclose(_P, _rP), "P should become (I - K H) P"
+```
+
+```python solution
+import numpy as np
+
+def update(x, P, z, H, R):
+    y = z - H @ x
+    S = H @ P @ H.T + R
+    K = P @ H.T @ np.linalg.inv(S)
+    x = x + K @ y
+    P = (np.eye(len(x)) - K @ H) @ P
+    return x, P
+```
+
+The second test is the interesting one. The off-diagonal of $\mathbf P$ says "if I've got the position too low, I've probably got the velocity too low as well", so a reading that surprises the position also nudges the velocity. That's how a filter learns things no sensor measures.
+
+---
+
+<Milestone n={4} title="Run the filter" />
+
+Now the loop: for each reading, predict, then update. Keep the estimate after each update, and the σ of position and velocity (the square roots of the diagonal of $\mathbf P$).
+
+```python exercise title="run_filter(readings, x0, P0, F, H, Q, R)" hint="x, P = x0, P0. For each z in readings: x, P = predict(x, P, F, Q); x, P = update(x, P, np.array([z]), H, R); append x to estimates and np.sqrt(np.diag(P)) to sigmas. Return both as arrays."
+import numpy as np
+
+def run_filter(readings, x0, P0, F, H, Q, R):
+    x, P = x0, P0
+    estimates, sigmas = [], []
+    for z in readings:
+        # predict, update, then record x and np.sqrt(np.diag(P))
+        ...
+    return np.array(estimates), np.array(sigmas)
+```
+
+```python tests
+import numpy as np
+_x0, _P0 = np.array([0.0, 0.0]), np.diag([1.0, 1.0])
+_e, _s = run_filter(_zs[:10], _x0, _P0, _F, _H, _Q, _R)
+assert _e.shape == (10, 2), "estimates should be an array with one row [position, velocity] per reading"
+assert _s.shape == (10, 2), "sigmas should be an array with one row of two σ's per reading"
+_re, _rs = _ref_run(_zs[:10], _x0, _P0, _F, _H, _Q, _R)
+assert np.allclose(_e[0], _re[0]), "the first estimate doesn't match: predict first, then update with the first reading"
+assert np.allclose(_e, _re) and np.allclose(_s, _rs), "estimates or sigmas don't match the reference; check you keep x and P from one step to the next"
+```
+
+```python solution
+import numpy as np
+
+def run_filter(readings, x0, P0, F, H, Q, R):
+    x, P = x0, P0
+    estimates, sigmas = [], []
+    for z in readings:
+        x, P = predict(x, P, F, Q)
+        x, P = update(x, P, np.array([z]), H, R)
+        estimates.append(x)
+        sigmas.append(np.sqrt(np.diag(P)))
+    return np.array(estimates), np.array(sigmas)
+```
+
+The filter doesn't know where the cart starts or how fast it's going, so start it at 0 m and 0 m/s, unsure of both (σ = 1 m and 1 m/s):
+
+```python run title="Track the cart"
+import matplotlib.pyplot as plt
+
+x0 = np.array([0.0, 0.0])
+P0 = np.diag([1.0, 1.0])
+estimates, sigmas = run_filter(readings, x0, P0, F, H, Q, R)
+
+pos, pos_sigma = estimates[:, 0], sigmas[:, 0]
+plt.plot(t, readings, ".", label="camera readings")
+plt.plot(t, positions, label="true position")
+plt.plot(t, pos, label="Kalman estimate")
+plt.fill_between(t, pos - 2 * pos_sigma, pos + 2 * pos_sigma, alpha=0.25, label="± 2σ")
+plt.xlabel("time (s)")
+plt.ylabel("position (m)")
+plt.legend()
+plt.title("Tracking the cart")
+plt.show()
+
+inside = np.mean(np.abs(pos - positions) <= 2 * pos_sigma)
+print(f"the true position is inside ± 2σ {inside:.0%} of the time")
+```
+
+The estimate hugs the true position, and the shaded band is honest: the truth is inside ±2σ about 95% of the time, as a Gaussian belief promises.
+
+---
+
+<Milestone n={5} title="How much better?" />
+
+Score it with the **root-mean-square error**: the square root of the average squared error.
+
+```python exercise title="rms(estimate, truth)" hint="np.sqrt(np.mean((np.asarray(estimate) - np.asarray(truth)) ** 2))"
+import numpy as np
+
+def rms(estimate, truth):
+    # root-mean-square of the differences
+    ...
+```
+
+```python tests
+import numpy as np
+assert abs(rms([1.0, 2.0, 3.0], [1.0, 2.0, 3.0])) < 1e-12, "identical arrays should have an RMS error of 0"
+assert abs(rms([1.0, 1.0], [0.0, 0.0]) - 1.0) < 1e-12, "errors of 1 and 1 should give 1"
+assert abs(rms([3.0, -4.0], [0.0, 0.0]) - np.sqrt(12.5)) < 1e-12, "errors of 3 and -4 should give sqrt((9 + 16) / 2)"
+assert abs(rms(np.array([2.0, 2.0]), np.array([1.0, 3.0])) - 1.0) < 1e-12, "it should work on NumPy arrays too"
+```
+
+```python solution
+import numpy as np
+
+def rms(estimate, truth):
+    return float(np.sqrt(np.mean((np.asarray(estimate) - np.asarray(truth)) ** 2)))
+```
+
+```python run title="Position and speed"
+import matplotlib.pyplot as plt
+
+print(f"position, camera alone:      {rms(readings, positions) * 100:5.1f} cm")
+print(f"position, Kalman filter:     {rms(estimates[:, 0], positions) * 100:5.1f} cm")
+
+# the speed: nothing measures it. The obvious trick is to difference the readings.
+naive_speed = np.diff(readings) / DT
+print(f"speed, differencing readings: {rms(naive_speed, velocities[1:]):5.2f} m/s")
+print(f"speed, Kalman filter:         {rms(estimates[:, 1], velocities):5.2f} m/s")
+
+plt.plot(t, velocities, label="true speed")
+plt.plot(t, estimates[:, 1], label="Kalman estimate")
+plt.xlabel("time (s)")
+plt.ylabel("speed (m/s)")
+plt.legend()
+plt.title("The speed it never measured")
+plt.show()
+```
+
+The filter's position is off by about 19 cm against the camera's 54 cm: almost three times better. The speed is the real surprise. Differencing the readings gives nonsense, off by about 7.6 m/s for a cart doing under 1 m/s, because each reading's 50 cm of noise is divided by 0.1 s. The filter, which never sees a speed, gets it to within 0.2 m/s, and closer once it has settled after the first couple of seconds.
+
+---
+
+<Milestone n={6} title="Tune Q" />
+
+So far the filter's $\mathbf Q$ matches the real pushes exactly. On a real robot you don't know the true process noise: you choose $\mathbf Q$, and that choice is most of the art of tuning a Kalman filter. Try scaling it up and down.
+
+```python exercise title="error_with_q(scale)" hint="Run run_filter(readings, x0, P0, F, H, Q * scale, R), take the position column of the estimates, and return rms(that, positions)."
+def error_with_q(scale):
+    # run the filter with Q multiplied by `scale`; return the position RMS error in metres
+    ...
+```
+
+```python tests
+import numpy as np
+_x0, _P0 = np.array([0.0, 0.0]), np.diag([1.0, 1.0])
+_ref = lambda s: float(np.sqrt(np.mean((_ref_run(_zs, _x0, _P0, _F, _H, _Q * s, _R)[0][:, 0] - _xs) ** 2)))
+assert abs(error_with_q(1.0) - _ref(1.0)) < 1e-6, f"with scale 1 the error should be about {_ref(1.0):.3f} m (use the readings and positions from milestone 1, and x0, P0 from milestone 4)"
+assert abs(error_with_q(0.01) - _ref(0.01)) < 1e-6, "scale 0.01 should run the filter with Q * 0.01"
+assert error_with_q(100.0) > error_with_q(1.0), "a much bigger Q should make the estimate worse"
+```
+
+```python solution
+def error_with_q(scale):
+    estimates, _ = run_filter(readings, x0, P0, F, H, Q * scale, R)
+    return rms(estimates[:, 0], positions)
+```
+
+```python run title="Too timid, too jumpy, just right"
+import matplotlib.pyplot as plt
+
+for scale in [0.01, 0.1, 1, 10, 100]:
+    print(f"Q x {scale:<6} position off by {error_with_q(scale) * 100:5.1f} cm")
+
+for scale, name in [(0.01, "Q x 0.01: sluggish"), (1, "Q x 1"), (100, "Q x 100: jumpy")]:
+    est, _ = run_filter(readings, x0, P0, F, H, Q * scale, R)
+    plt.plot(t, est[:, 1], label=name)
+plt.plot(t, velocities, "k", linewidth=2, label="true speed")
+plt.xlabel("time (s)")
+plt.ylabel("speed (m/s)")
+plt.legend()
+plt.title("The same readings, three choices of Q")
+plt.show()
+```
+
+The error is smallest near the true $\mathbf Q$ (19.4 cm) and grows either way: 31.4 cm when $\mathbf Q$ is 100 times too small, 26.3 cm when it's 100 times too big. The speed plot shows why. Too small a $\mathbf Q$ tells the filter "this cart never changes speed", so when the cart speeds up from about 0.4 to 0.8 m/s between 4 and 8 s, the filter is still lagging behind, at about 0.6 m/s, at 12 s. Too big a $\mathbf Q$ tells it "anything could happen", so it chases every noisy reading.
+
+---
+
+## You built a *Kalman filter*
+
+You simulated a cart, then wrote a Kalman filter in matrix form: predict with a motion model, update with a measurement, repeat. It cut the camera's error to about a third and estimated a speed that nothing measures.
+
+<Recap>
+
+- The state is a vector ($\mathbf x = [x, v]$) and its uncertainty a **covariance matrix** $\mathbf P$.
+- **Predict**: $\mathbf x \leftarrow \mathbf F\mathbf x$, $\mathbf P \leftarrow \mathbf F\mathbf P\mathbf F^\top + \mathbf Q$.
+- **Update**: $\mathbf K = \mathbf P\mathbf H^\top(\mathbf H\mathbf P\mathbf H^\top + \mathbf R)^{-1}$, then correct $\mathbf x$ and shrink $\mathbf P$.
+- The off-diagonal of $\mathbf P$ links position and velocity, so position readings correct the speed too.
+- Tuning $\mathbf Q$ trades smoothness against keeping up: too small is sluggish, too big is noisy.
+
+</Recap>
+
+<Stretch>
+
+- The camera misses some frames. Skip the update (but still predict) for every third reading. How much worse does the filter get, and what happens to σ between readings?
+- Add a wheel encoder that measures speed with σ = 0.1 m/s. Make `H` a 2×2 identity and `R` a 2×2 diagonal matrix, and pass both readings to `update`. How much does the position improve?
+- Start the filter badly: `x0 = [5.0, 0.0]` with a tiny `P0`. How long does it take to recover? Now try the same guess with a large `P0`.
+- Change `R` to say the camera is better than it is (σ = 0.1 m). The truth will fall outside ±2σ far more than 5% of the time: an overconfident filter.
+
+</Stretch>
+
+Next chapter: Localization. When the belief isn't a single bell curve ("I'm in one of these two corridors"), you'll need a different kind of filter.

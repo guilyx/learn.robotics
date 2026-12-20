@@ -1,0 +1,200 @@
+## Two *opinions*
+
+A robot has two range sensors pointed at the same wall. Sensor A is cheap, with σ = 4 cm of noise. Sensor B is better, with σ = 2 cm. At one moment A reads 2.06 m and B reads 1.99 m. What's your best single guess?
+
+The plain average, 2.025 m, treats them as equals. They aren't: B is twice as precise, so it should have more say. But how much more?
+
+The answer that works best is to weight each reading by one over its **variance** (σ², from lesson 1):
+
+$$
+\hat x = \frac{z_A / \sigma_A^2 \;+\; z_B / \sigma_B^2}{1/\sigma_A^2 \;+\; 1/\sigma_B^2}
+$$
+
+In words: each reading counts in proportion to how much you trust it, and trust is one over the variance. Half the σ means a quarter of the variance, so four times the trust.
+
+Here A's variance is 16 cm² and B's is 4 cm², so B gets four times A's weight: 80% against 20%.
+
+$$
+\hat x = 0.2 \times 2.06 + 0.8 \times 1.99 = 2.004 \text{ m}
+$$
+
+Combining readings from several sensors into one estimate is called **sensor fusion**, and this weighting is **inverse-variance weighting**.
+
+<Analogy title="Two friends giving directions">
+One friend has lived in the town for years; the other arrived last week. When they disagree, you don't split the difference: you lean towards the local, a lot. You still listen to the newcomer, a little, because now and then they've noticed something useful.
+</Analogy>
+
+---
+
+## Better than *either*
+
+The fused estimate isn't only in a better place. It's also less noisy than either sensor on its own. Its variance is
+
+$$
+\frac{1}{\sigma^2} = \frac{1}{\sigma_A^2} + \frac{1}{\sigma_B^2}
+$$
+
+The trusts add up. For A and B: 1/16 + 1/4 = 5/16, so σ² = 3.2 cm² and σ ≈ 1.79 cm, a little better than B's 2 cm.
+
+<Predict
+  question="Two identical sensors, each with σ = 2 cm, read the same wall. What's the σ of their fused estimate?"
+  min={0}
+  max={4}
+  step={0.05}
+  unit=" cm"
+  answer={1.41}
+  tolerance={0.1}
+  explain="About 1.41 cm. Each has a variance of 4 cm², so the trusts are 1/4 + 1/4 = 1/2, the fused variance is 2 cm², and σ = √2 ≈ 1.41 cm. Two equal sensors beat one by a factor of √2."
+/>
+
+Each reading is a bell curve: its centre is the reading, its width is the sensor's σ. Drag the blue dots to change the readings, and slide the widths.
+
+<FuseGaussians />
+
+However you set it up, the orange fused curve is narrower than both blue ones, and it sits closer to the narrower one. Make A very noisy and the fused curve all but ignores it. Make them equal and it lands exactly halfway.
+
+<KeyIdea>
+Weight each sensor by *one over its variance*. The result beats every sensor on its own.
+</KeyIdea>
+
+---
+
+## Fusion in *code*
+
+Write the fusion rule. It takes two readings and their variances, and returns the fused reading and its variance.
+
+```python exercise title="fuse(z1, var1, z2, var2)" hint="Trusts are w1 = 1 / var1 and w2 = 1 / var2. The mean is (w1 * z1 + w2 * z2) / (w1 + w2), and the variance is 1 / (w1 + w2). Return (mean, var)."
+def fuse(z1, var1, z2, var2):
+    # return (fused_mean, fused_variance)
+    ...
+```
+
+```python tests
+m, v = fuse(1.0, 1.0, 3.0, 1.0)
+assert abs(m - 2.0) < 1e-9, "two equally trusted readings of 1 and 3 should fuse to 2"
+assert abs(v - 0.5) < 1e-9, "two equal variances of 1 should fuse to a variance of 0.5"
+m, v = fuse(2.06, 0.04**2, 1.99, 0.02**2)
+assert abs(m - 2.004) < 1e-9, f"A = 2.06 m (sigma 4 cm) and B = 1.99 m (sigma 2 cm) should fuse to 2.004 m, got {m}"
+assert abs(v - 0.00032) < 1e-12, "their fused variance should be 0.00032 m² (sigma of about 1.79 cm)"
+m, v = fuse(5.0, 1e-6, 9.0, 100.0)
+assert abs(m - 5.0) < 1e-3, "a near-perfect sensor should dominate a terrible one"
+```
+
+```python solution
+def fuse(z1, var1, z2, var2):
+    w1, w2 = 1 / var1, 1 / var2
+    mean = (w1 * z1 + w2 * z2) / (w1 + w2)
+    var = 1 / (w1 + w2)
+    return mean, var
+```
+
+Does it really work? Simulate 100,000 pairs of readings and compare the errors.
+
+```python run title="Fuse 100,000 pairs of readings"
+import numpy as np
+
+rng = np.random.default_rng(2)
+true_distance = 2.0
+a = true_distance + rng.normal(0, 0.04, 100_000)   # sensor A, sigma = 4 cm
+b = true_distance + rng.normal(0, 0.02, 100_000)   # sensor B, sigma = 2 cm
+
+plain = (a + b) / 2
+fused, _ = fuse(a, 0.04**2, b, 0.02**2)
+
+print(f"sensor A alone:   {np.std(a - true_distance) * 100:.2f} cm")
+print(f"sensor B alone:   {np.std(b - true_distance) * 100:.2f} cm")
+print(f"plain average:    {np.std(plain - true_distance) * 100:.2f} cm")
+print(f"weighted (fused): {np.std(fused - true_distance) * 100:.2f} cm")
+```
+
+Look at the plain average: 2.23 cm, worse than sensor B on its own. Averaging in a noisy sensor with equal weight makes things worse. Weighted properly, the same noisy sensor makes things better, from 2.01 cm to 1.79 cm.
+
+<Quiz
+  question="You fuse a cheap sensor (σ = 10 cm) with a good one (σ = 1 cm). Roughly how much say does the cheap one get in the fused reading?"
+  options={["About 50%", "About 10%", "About 1%", "None at all"]}
+  answer={2}
+  feedback={["That's the plain average. The good sensor is far more trustworthy.", "That would be weighting by one over σ. The weights go by one over σ², the variance.", null, "It does get a small say, and the fused estimate is a tiny bit better for it."]}
+  explain="Variances are 100 and 1 (in cm²), so the trusts are 0.01 and 1. The cheap sensor's share is 0.01 / 1.01, about 1%."
+/>
+
+---
+
+## Move *towards* the better one
+
+The same rule can be written another way. Start from reading 1, and move a fraction $K$ of the way towards reading 2:
+
+$$
+\hat x = z_1 + K\,(z_2 - z_1) \qquad \text{with} \qquad K = \frac{\sigma_1^2}{\sigma_1^2 + \sigma_2^2}
+$$
+
+If sensor 2 is much better ($\sigma_2$ small), $K$ is close to 1 and you move almost all the way to it. If it's much worse, $K$ is close to 0 and you barely move. For A and B above, $K$ = 16 / (16 + 4) = 0.8: start at A's 2.06 m and move 80% of the way to B's 1.99 m, which lands on 2.004 m again.
+
+Look familiar? It's the exponential filter from the last lesson, $\hat x \leftarrow \hat x + \alpha(z - \hat x)$. There you picked α by feel. Here the right blend falls out of how noisy each side is. Hold on to that: it's the heart of the Kalman filter.
+
+<UnderTheHood title="Why the two forms are the same">
+Start from the weighted average and divide top and bottom by $1/\sigma_1^2 + 1/\sigma_2^2$:
+
+$$
+\hat x = \frac{\sigma_2^2}{\sigma_1^2+\sigma_2^2}\,z_1 + \frac{\sigma_1^2}{\sigma_1^2+\sigma_2^2}\,z_2 = (1-K)\,z_1 + K\,z_2 = z_1 + K(z_2 - z_1)
+$$
+
+The fused variance can be written the same way: $\sigma^2 = (1 - K)\,\sigma_1^2$. Since $K$ is between 0 and 1, the fused variance is always smaller than $\sigma_1^2$, and by symmetry smaller than $\sigma_2^2$ too.
+</UnderTheHood>
+
+<DeepDive title="Bayes, and multiplying bell curves">
+The fused curve in the visual is the two bell curves **multiplied together** (and rescaled so its area is 1). That isn't a trick: it's Bayes' rule. If you believe $x \sim \mathcal N(z_1, \sigma_1^2)$ and then observe $z_2 = x + \text{noise}$ with noise $\sim \mathcal N(0, \sigma_2^2)$, the posterior is proportional to
+
+$$
+\exp\!\Big(-\tfrac{(x - z_1)^2}{2\sigma_1^2}\Big)\exp\!\Big(-\tfrac{(x - z_2)^2}{2\sigma_2^2}\Big)
+$$
+
+The exponent is a quadratic in $x$, so the product is another Gaussian. Completing the square gives exactly the inverse-variance mean and the $1/\sigma^2 = 1/\sigma_1^2 + 1/\sigma_2^2$ variance. Even if the noise isn't Gaussian, it's the **minimum-variance** way to combine the two readings with a weighted average.
+
+The catch is the word *independent*. If both sensors share an error (both are fooled by the same glass door, or both are mounted on the same slightly tilted bracket), fusing them as if independent makes the robot overconfident: it shrinks the variance for information it doesn't really have. Handling correlated errors needs the full covariance, which the matrix form of the Kalman filter carries.
+</DeepDive>
+
+---
+
+## A gyro and an *accelerometer*
+
+Some sensor pairs fail in opposite ways, and fusion shines there. Take tilt, the angle a balancing robot or a drone leans by. An **IMU** (inertial measurement unit) has two sensors that can measure it:
+
+- A **gyroscope** measures how fast the robot is turning. Add up those turns over time and you get the angle. It's smooth and quick, but any tiny bias adds up too, so the angle slowly **drifts** away from the truth.
+- An **accelerometer** feels which way gravity pulls, which gives the tilt directly. It never drifts, but every bump and vibration shakes the reading.
+
+One is right in the short run, the other in the long run. A **complementary filter** uses each where it's good: follow the gyro from moment to moment, and let the accelerometer slowly pull the estimate back so it can't drift.
+
+<UnderTheHood title="The complementary filter">
+Each loop, predict the angle with the gyro, then blend in a little of the accelerometer:
+
+$$
+\hat\theta \leftarrow \alpha\,(\hat\theta + \omega_\text{gyro}\,dt) + (1 - \alpha)\,\theta_\text{acc}
+$$
+
+with α close to 1, often 0.95 to 0.99. In code it's one line per loop:
+
+```python
+theta = alpha * (theta + gyro_rate * dt) + (1 - alpha) * accel_angle
+```
+
+Below, the robot starts level and knows it. Its IMU reads 50 times a second; the gyro has a bias of 1.5°/s and the accelerometer σ = 4° of shake. Slide α. At α = 1 it's the gyro alone, which ends up 15° off after 10 s. At low α it's mostly the shaky accelerometer. Around α = 0.95 the blend is off by about 0.9° on average, better than either sensor manages alone.
+
+<TiltFusion />
+
+It's the predict-then-blend idea from the last lesson, with the gyro doing the predicting. The difference from inverse-variance weighting is that α is fixed by hand. The Kalman filter works out the blend from the noise levels instead, and can even estimate the gyro's bias as it goes. You'll meet this pair of sensors again in the Flying robots chapter, where a drone needs its tilt hundreds of times a second to stay in the air.
+</UnderTheHood>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Sensor fusion** combines readings from several sensors into one estimate.
+- Weight each reading by one over its **variance** σ². The fused variance follows $1/\sigma^2 = 1/\sigma_1^2 + 1/\sigma_2^2$: smaller than any one sensor's.
+- The same rule reads "start at one reading and move a fraction $K$ towards the other", with $K = \sigma_1^2/(\sigma_1^2 + \sigma_2^2)$.
+- A **complementary filter** blends a gyro (smooth, drifts) with an accelerometer (noisy, no drift) to get tilt that's both smooth and steady.
+
+</Recap>
+
+Next: the Kalman filter, which fuses a prediction with a measurement, again and again, as the robot moves.

@@ -337,7 +337,8 @@ export function useAnimationFrame(cb: (dt: number, t: number) => void, running =
     let last = performance.now();
     const start = last;
     const loop = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      // The first rAF timestamp can be a little earlier than performance.now() at mount: clamp at 0.
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
       fn.current(dt, (now - start) / 1000);
       raf = requestAnimationFrame(loop);
