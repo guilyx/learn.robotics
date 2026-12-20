@@ -15,7 +15,7 @@ async function replaceCode(page: Page, i: number, text: string) {
   await page.keyboard.insertText(text);
 }
 
-const LESSON = "/learn/sense-think-act/time-steps?s=2";
+const LESSON = "/learn/sense-think-act/time-steps?s=1";
 const isLessonCell = (k: string) => k.startsWith("sense-think-act/time-steps:");
 
 test("playground and lesson code follow you to another device; a reset does too, live", async ({ browser }) => {
@@ -29,7 +29,7 @@ test("playground and lesson code follow you to another device; a reset does too,
   await expect.poll(async () => (await item(a, (k) => k === "playground:notebook"))?.code ?? "").toContain("total = 6 * 7");
 
   await a.goto(LESSON);
-  await expect(editor(a)).toContainText("import math");
+  await expect(editor(a)).toContainText("acceleration");
   await replaceCode(a, 0, "d = 99");
   await expect.poll(async () => (await item(a, isLessonCell))?.code).toBe("d = 99");
 
@@ -43,10 +43,10 @@ test("playground and lesson code follow you to another device; a reset does too,
 
   // B resets the cell. A still has the lesson open: coming back to the tab brings the reset in.
   await b.getByTitle("Reset code").click();
-  await expect(editor(b)).toContainText("import math");
+  await expect(editor(b)).toContainText("acceleration");
   await expect.poll(async () => (await item(b, isLessonCell))?.code).toBeNull();
   await a.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(editor(a)).toContainText("import math");
+  await expect(editor(a)).toContainText("acceleration");
 });
 
 test("someone else signing in on the same device doesn't get your code", async ({ page }) => {

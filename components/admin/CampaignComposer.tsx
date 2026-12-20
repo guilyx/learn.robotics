@@ -332,7 +332,7 @@ export function CampaignComposer({ initial, adminEmail }: { initial: ComposerIni
                 value={preheader}
                 onChange={(e) => setPreheader(e.target.value)}
                 maxLength={200}
-                placeholder="How a model decides what to look at."
+                placeholder="How a robot works out where it is."
                 className={clsx(input, "h-11")}
               />
             </Field>

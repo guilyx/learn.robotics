@@ -100,7 +100,7 @@ export const PUT = route(async (req: Request) => {
           kind: "chapter",
           category: "progress",
           title: nextCh ? `Chapter ${ch.number} done: ${ch.title}` : "You finished the whole course",
-          body: nextCh ? `Next: chapter ${nextCh.number}, ${nextCh.title}.` : `From examples to large language models, project by project. That's all ${CHAPTERS.length} chapters.`,
+          body: nextCh ? `Next: chapter ${nextCh.number}, ${nextCh.title}.` : `From the sense–think–act loop to robots that learn, project by project. That's all ${CHAPTERS.length} chapters.`,
           href: nextCh ? `/learn/${nextCh.slug}` : "/learn",
           dedupeKey: `app:chapter:${user.id}:${ch.slug}`,
         },

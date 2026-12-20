@@ -17,15 +17,15 @@ type Cell = { id: string; code: string };
 const STARTER: Cell[] = [
   {
     id: "c1",
-    code: `# This is real Python, running in your browser.\n# Shift+Enter runs a cell. Variables carry over between cells.\nimport numpy as np\n\nx = np.linspace(-3, 3, 7)\nx`,
+    code: `# This is real Python, running in your browser.\n# Shift+Enter runs a cell. Variables carry over between cells.\nimport numpy as np\n\n# A robot's pose: x and y in metres, heading in radians\npose = np.array([1.0, 2.0, np.radians(30)])\npose`,
   },
   {
     id: "c2",
-    code: `# A tiny "model": y = w * x + b\nw, b = 2.0, -1.0\ny = w * x + b\nprint("inputs: ", x)\nprint("outputs:", y)`,
+    code: `# One time step of the unicycle model (chapter 1)\nv, omega, dt = 0.5, 0.4, 0.1\nx, y, theta = pose\nx += v * np.cos(theta) * dt\ny += v * np.sin(theta) * dt\ntheta += omega * dt\nprint(f"x = {x:.3f} m, y = {y:.3f} m, heading = {np.degrees(theta):.1f}°")`,
   },
   {
     id: "c3",
-    code: `import matplotlib.pyplot as plt\n\nxs = np.linspace(-3, 3, 200)\nplt.plot(xs, 1 / (1 + np.exp(-xs)), label="sigmoid")\nplt.plot(xs, np.maximum(0, xs), label="ReLU")\nplt.legend()\nplt.title("Two activation functions")\nplt.show()`,
+    code: `import matplotlib.pyplot as plt\n\n# Drive for 12 seconds and plot the path\nxs, ys = [x], [y]\nfor _ in range(120):\n    x += v * np.cos(theta) * dt\n    y += v * np.sin(theta) * dt\n    theta += omega * dt\n    xs.append(x)\n    ys.append(y)\nplt.plot(xs, ys)\nplt.axis("equal")\nplt.title("A robot driving an arc")\nplt.show()`,
   },
 ];
 

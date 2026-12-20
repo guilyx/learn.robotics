@@ -124,7 +124,7 @@ export function sampleEmail(name: TemplateName, origin: string, userId: string, 
       );
       return TEMPLATES.campaign({
         subject: "Chapter 7 is here: localization",
-        preheader: "How a model decides what to look at.",
+        preheader: "How a robot works out where it is.",
         html: body.html,
         text: body.text,
         unsubscribeUrl: unsubscribeUrl(origin, userId, "news"),
