@@ -1,0 +1,177 @@
+## Ways to *hold* things
+
+An arm without a hand can only push things around. The tool at the end of the arm is the **end effector**, and for picking things up it's a **gripper**. There are a few main kinds, each good at different jobs:
+
+- **Parallel-jaw gripper**: two flat fingers that slide towards each other. Simple, strong and precise. The most common gripper in factories and labs.
+- **Suction cup**: a soft cup and a vacuum pump. It needs one flat, airtight patch on the object, and nothing has to fit around the sides. Most warehouse picking robots use suction for boxes and bags.
+- **Multi-finger hand**: three to five jointed fingers, like a human hand. It can hold awkward shapes and turn objects in the fingers, but it has many motors to control and is hard to make reliable.
+- **Soft gripper**: fingers of rubber that bend when air is pumped in and wrap gently around the object. Good for fruit, food and anything fragile or oddly shaped.
+
+<Quiz
+  question="A robot has to pick parcels off the top of a jumbled pile. Most have a flat top, and they're packed tightly side by side. Which gripper fits best?"
+  options={["Parallel-jaw gripper", "Suction cup", "Multi-finger hand", "Soft gripper"]}
+  answer={1}
+  feedback={["The jaws need room on both sides of a parcel, and the parcels are packed tight.", null, "It could work, but it's slow, fragile and expensive for a job that needs none of its dexterity.", "Soft fingers also need to get around the sides of the parcel."]}
+  explain="Suction only needs the flat top, which is exactly what a pile of parcels offers. That's why most parcel-sorting robots use it."
+/>
+
+---
+
+## Push, never *pull*
+
+A finger touching an object can do two things. It can **push** into the surface, and **friction** lets it push sideways along the surface too. It can't pull: try to pull and the finger lifts off.
+
+Friction has a limit. The sideways force can be at most the **friction coefficient**, μ (mu), times the push into the surface:
+
+$$
+\text{sideways force} \le \mu \times \text{push}
+$$
+
+Ask for more and the finger slides. Every direction the finger can push in without sliding fits inside a cone around the surface's **normal** (the direction straight out of the surface). That's the **friction cone**. A grippier surface has a bigger μ and a wider cone.
+
+<FrictionCone />
+
+Drag the arrow round. Inside the cone, friction holds and nothing moves. Tilt it outside and the finger slips. Swing it up through the surface and the finger is trying to pull, which no fingertip can do.
+
+<UnderTheHood title="Where μ comes from, and its limits">
+μ is measured, not calculated. It depends on both materials and on the state of the surfaces: grippy rubber pads on a clean, dry box might give 0.5 to 1, while a wet or oily part can drop below 0.2. That's why grippers use rubber or silicone pads, and why picking oily metal parts is hard.
+
+There are two values: the **static** μ, for surfaces that aren't sliding yet, and a smaller **kinetic** μ once they are. That's why something that starts to slip from your fingers tends to keep slipping. The friction cone uses the static value. The half-angle of the cone is $\arctan\mu$: 27° for μ = 0.5, 45° for μ = 1.
+</UnderTheHood>
+
+---
+
+## How hard to *squeeze*
+
+A parallel-jaw gripper holds a box by its sides. Its fingers push in horizontally, so nothing holds the box up except friction. Each finger squeezes with force $F$, so each can hold up at most $\mu F$. Two fingers together hold at most $2\mu F$, and that has to beat the weight $mg$:
+
+$$
+mg \le 2\mu F \qquad\text{so}\qquad F \ge \frac{mg}{2\mu}
+$$
+
+In words: the squeeze each finger needs is the weight divided by twice the friction coefficient. A 0.5 kg bottle with μ = 0.5 needs at least 4.9 N per finger. Grippers squeeze harder than the minimum, often by a factor of two, because μ is never known exactly and the arm accelerates the object as it moves.
+
+<Predict
+  question="A 1 kg box, gripped by two fingers with μ = 0.4. What's the smallest squeeze per finger that holds it?"
+  min={0}
+  max={30}
+  step={0.1}
+  unit=" N"
+  answer={12.3}
+  tolerance={0.6}
+  explain="9.81 / (2 × 0.4) = 12.3 N. The box weighs 9.81 N; each finger can hold up 0.4 of its squeeze, and there are two fingers."
+/>
+
+```python exercise title="min_squeeze(mass, mu, fingers=2)" hint="The weight is mass * 9.81. Each finger holds up at most mu * F, so F = weight / (fingers * mu)."
+def min_squeeze(mass, mu, fingers=2):
+    # the smallest squeeze force per finger (N) that holds `mass` kg up by friction
+    ...
+```
+
+```python tests
+assert abs(min_squeeze(1.0, 0.4) - 12.2625) < 1e-6, "1 kg with μ = 0.4 needs 9.81 / 0.8 = 12.26 N per finger"
+assert abs(min_squeeze(0.5, 0.5) - 4.905) < 1e-6, "0.5 kg with μ = 0.5 needs 4.905 N"
+assert abs(min_squeeze(1.0, 0.4, fingers=3) - 8.175) < 1e-6, "three fingers share the weight: 9.81 / (3 * 0.4)"
+assert min_squeeze(2.0, 0.5) == 2 * min_squeeze(1.0, 0.5), "twice the mass should need twice the squeeze"
+assert min_squeeze(1.0, 1.0) < min_squeeze(1.0, 0.25), "a grippier surface (bigger μ) should need less squeeze"
+```
+
+```python solution
+def min_squeeze(mass, mu, fingers=2):
+    return mass * 9.81 / (fingers * mu)
+```
+
+<Quiz
+  question="The robot moves the 1 kg box upwards, accelerating at 5 m/s². Compared with holding it still, the fingers need to squeeze…"
+  options={["the same: the box weighs the same", "about 50% harder", "less: it's moving with the box"]}
+  answer={1}
+  feedback={["Its weight is the same, but the fingers now also have to speed it up. That takes extra force, and all of it comes through friction.", null, "Speeding up upwards makes the box feel heavier, not lighter, like a lift starting to rise."]}
+  explain="The fingers must supply m(g + a) = 1 × (9.81 + 5) = 14.8 N upwards instead of 9.81 N, about 50% more. Fast robots squeeze harder, or accelerate gently."
+/>
+
+---
+
+## Grip near the *centre of mass*
+
+Where you grip matters as much as how hard. Every object has a **centre of mass**: the point where its weight acts, as if all its mass were there. Grip right above it and the weight only pulls straight down through the fingers. Grip off to one side and the weight also **twists** the object round the fingers, with a torque of weight × distance, like the arm joints in the last lesson.
+
+Fingertip pads resist twisting with friction too, but only weakly, because they're small. So a grip that's off-centre needs a much harder squeeze.
+
+<GraspLab />
+
+The hammer's centre of mass is near its heavy head, not in the middle. Grab the handle in the middle and lift: the head drops and the hammer swings round almost 80°. Drag the gripper along the handle until it holds level. With μ = 0.5 and 15 N it has to be within about 2 cm of the centre of mass. Then turn the squeeze down until it slides out: below 5.9 N, even a perfectly placed grip can't hold the weight.
+
+<UnderTheHood title="How much squeeze, off centre">
+Each pad can supply friction up to $\mu F$, and it has to share that between holding its half of the weight, $f = mg/2$, and resisting its half of the twist, $\tau = mg\,d/2$, where $d$ is the distance from the grip to the centre of mass. A small round pad can resist a twist of at most about $\mu F r$, where $r$ is roughly two-thirds of the pad's radius. A common model says the pad holds as long as
+
+$$
+\left(\frac{f}{\mu F}\right)^2 + \left(\frac{\tau}{\mu F r}\right)^2 \le 1
+$$
+
+which gives the squeeze needed:
+
+$$
+F \ge \frac{mg}{2\mu}\sqrt{1 + \left(\frac{d}{r}\right)^2}
+$$
+
+With $r$ = 1 cm, gripping 5 cm off the centre of mass needs five times the squeeze.
+
+```python run title="Squeeze needed along the hammer's handle"
+import numpy as np
+import matplotlib.pyplot as plt
+
+m, mu, r = 0.6, 0.5, 0.01
+d = np.linspace(-0.12, 0.12, 241)                 # grip distance from the centre of mass, m
+F = m * 9.81 / (2 * mu) * np.sqrt(1 + (d / r) ** 2)
+plt.plot(d * 100, F)
+plt.xlabel("grip distance from the centre of mass (cm)")
+plt.ylabel("squeeze needed per finger (N)")
+plt.title("Hammer, 0.6 kg, μ = 0.5")
+plt.show()
+print(f"at the centre of mass: {F[120]:.1f} N;  5 cm off: {F[170]:.1f} N;  12 cm off: {F[-1]:.1f} N")
+```
+</UnderTheHood>
+
+<Quiz
+  question="A robot must pick up a frying pan. Where should a parallel-jaw gripper grab it?"
+  options={["The end of the handle, far from the hot pan", "The handle, as close to the pan as it can", "Anywhere on the handle: the squeeze is the same"]}
+  answer={1}
+  feedback={["Far from the centre of mass, which is in the heavy pan. The pan would twist down out of the grip.", null, "The squeeze needed grows fast with the distance from the centre of mass."]}
+  explain="The centre of mass is in or near the pan itself. Gripping the handle right next to it keeps the twist small. (Better still: grip the pan's rim.)"
+/>
+
+---
+
+## Grasps that *can't* slip
+
+Some grasps resist only the pushes you planned for. A better grasp resists *any* push or twist, as long as the fingers squeeze hard enough. That property is called **force closure**.
+
+For two fingers squeezing towards each other in a flat picture, there's a simple test. The fingers push along the line between them. If that line lies inside the friction cone at **both** contacts, squeezing only presses the fingers in, and harder squeezing buys more friction for whatever else comes along. If the line leaves either cone, the squeeze itself pushes that finger sideways, and the object squirts out like a wet bar of soap.
+
+<ForceClosure />
+
+The fingers start on the two lower slanted sides, and they hold. Drag finger 1 up its edge, towards the left corner, until the line between the fingers tilts outside its cone. Then lower μ: the cones narrow, and only fingers on nearly parallel faces, like the top and the bottom, still hold.
+
+<DeepDive title="Closure, quality and learning to grasp">
+**Form closure** is stronger: the contacts block every motion by geometry alone, with no friction at all. In 2D that takes at least four frictionless contacts, in 3D at least seven. **Force closure** relies on friction and needs fewer contacts: two in 2D (Nguyen, 1988, gave the test above), and two soft fingers or three hard ones in 3D.
+
+Among force-closure grasps, planners rank them with a **grasp quality metric**. The classic one (Ferrari and Canny, 1992) measures the largest disturbance, in any direction, the grasp can resist per unit of squeeze. Tools such as GraspIt! search over hand poses to maximise it.
+
+Modern systems often learn instead. Dex-Net (Mahler and colleagues, 2017) trained a network on millions of simulated grasps to score candidate grasps straight from a depth image, and suction and parallel-jaw pickers in warehouses use descendants of that idea.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Grippers come as **parallel jaws**, **suction cups**, **multi-finger hands** and **soft grippers**, each suited to different objects.
+- A contact can push but never pull, and its sideways force is at most **μ × the push**: the **friction cone**.
+- Two fingers hold a weight when $mg \le 2\mu F$, so each must squeeze at least $mg / 2\mu$, with a margin on top.
+- Grip near the **centre of mass**: off-centre, the weight twists the object and the squeeze needed shoots up.
+- **Force closure**: if the squeeze line sits inside both friction cones, squeezing harder resists any push.
+
+</Recap>
+
+Next: put seeing, planning, moving and gripping together into a complete pick and place.

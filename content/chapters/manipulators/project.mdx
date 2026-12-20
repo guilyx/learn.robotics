@@ -1,0 +1,391 @@
+## Project: Pick and *place*
+
+<Brief
+  goal="Plan a full pick-and-place motion for a two-link arm, and check it against the motors' speed and torque limits with a part in the gripper."
+  time="30 min"
+  skills={["Inverse kinematics", "Quintic trajectories", "Speed limits", "Gravity torques"]}
+>
+
+An arm in a vertical plane picks parts off a conveyor and drops them into a tray lower down. Its links are 0.5 m (4 kg) and 0.4 m (2.5 kg), the same arm as in Weight and torque. Each joint can turn at most 90°/s; the shoulder motor gives at most 40 N·m and the elbow 15 N·m. You'll turn the job into joint angles, time it smoothly, slow it down where it's too fast, and check that the motors can hold a 1 kg part all the way.
+
+</Brief>
+
+The code cells share memory, like a notebook: run them in order. `fk`, `ik_2link` (elbow up) and `gravity_torques` from earlier lessons are already loaded, along with the arm's numbers. Positions are in metres from the shoulder, x forwards and y up; angles are in radians.
+
+```python setup
+import math
+import numpy as np
+
+g = 9.81
+L1, L2 = 0.5, 0.4                 # link lengths, m
+M1, M2 = 4.0, 2.5                 # link masses, kg
+LIMITS = np.array([40.0, 15.0])   # most torque the shoulder and elbow motors give, N·m
+SPEED_LIMIT = math.radians(90)    # top speed of each joint, rad/s
+
+HOME = (0.30, 0.30)               # the ready pose: hand up and tucked in
+PICK = (0.72, -0.20)              # the part on the conveyor
+PLACE = (0.30, -0.35)             # the spot in the tray
+CLEARANCE = 0.15                  # pre-grasp and pre-place sit this far above
+DURATIONS = [1.0, 0.8, 0.8, 1.0, 0.8, 0.8, 1.0]   # first guess at the seconds per segment
+DT = 0.01                         # s between trajectory samples
+
+def fk(theta1, theta2, l1=L1, l2=L2):
+    """Forward kinematics: the hand position for two joint angles."""
+    return (l1 * math.cos(theta1) + l2 * math.cos(theta1 + theta2),
+            l1 * math.sin(theta1) + l2 * math.sin(theta1 + theta2))
+
+def ik_2link(x, y, l1, l2, elbow_up=True):
+    """Two-link IK. Elbow up bends the elbow clockwise (theta2 < 0). None if out of reach."""
+    c = (x**2 + y**2 - l1**2 - l2**2) / (2 * l1 * l2)
+    if c > 1 or c < -1:
+        return None
+    theta2 = -math.acos(c) if elbow_up else math.acos(c)
+    return math.atan2(y, x) - math.atan2(l2 * math.sin(theta2), l1 + l2 * math.cos(theta2)), theta2
+
+def gravity_torques(q, masses, lengths, payload):
+    """Torques (N·m) the shoulder and elbow need to hold the arm still, with `payload` kg at the hand."""
+    t1, t2 = q
+    m1, m2 = masses
+    l1, l2 = lengths
+    tau2 = g * math.cos(t1 + t2) * (0.5 * m2 * l2 + payload * l2)
+    tau1 = g * math.cos(t1) * (0.5 * m1 * l1 + (m2 + payload) * l1) + tau2
+    return tau1, tau2
+```
+
+---
+
+<Milestone n={1} title="Waypoints to joint angles" />
+
+The job is eight waypoints: home, above the part, the part, back up above it, above the tray, the tray, back up, and home. "Above" means `clearance` metres higher, same x. Build the list of hand positions and turn each one into joint angles with `ik_2link(x, y, L1, L2)`.
+
+```python exercise title="joint_waypoints(pick, place, clearance)" hint="pre_pick = (pick[0], pick[1] + clearance), and the same for pre_place. points = [HOME, pre_pick, pick, pre_pick, pre_place, place, pre_place, HOME]. Return np.array([ik_2link(x, y, L1, L2) for x, y in points])."
+import numpy as np
+
+def joint_waypoints(pick, place, clearance):
+    # return an (8, 2) array: (theta1, theta2) for
+    # HOME, pre-pick, pick, pre-pick, pre-place, place, pre-place, HOME
+    ...
+```
+
+```python tests
+_Q = np.asarray(joint_waypoints(PICK, PLACE, CLEARANCE), dtype=float)
+assert _Q.shape == (8, 2), f"expected 8 waypoints of 2 angles each, got shape {_Q.shape}"
+_pts = [HOME, (0.72, -0.05), PICK, (0.72, -0.05), (0.30, -0.20), PLACE, (0.30, -0.20), HOME]
+for _i, (_q, _p) in enumerate(zip(_Q, _pts)):
+    _h = fk(*_q)
+    assert abs(_h[0] - _p[0]) < 1e-9 and abs(_h[1] - _p[1]) < 1e-9, f"waypoint {_i} should put the hand at {_p}, but fk gives ({_h[0]:.3f}, {_h[1]:.3f})"
+assert np.all(_Q[:, 1] < 0), "use the elbow-up solution (theta2 negative) everywhere"
+assert abs(math.degrees(_Q[2, 0]) - 14.28) < 0.05 and abs(math.degrees(_Q[2, 1]) + 68.22) < 0.05, "at the part, the joints should be about (14.3°, -68.2°)"
+assert np.allclose(_Q[1], _Q[3]) and np.allclose(_Q[4], _Q[6]), "the arm should go back up to the same pre-grasp and pre-place poses"
+```
+
+```python solution
+import numpy as np
+
+def joint_waypoints(pick, place, clearance):
+    pre_pick = (pick[0], pick[1] + clearance)
+    pre_place = (place[0], place[1] + clearance)
+    points = [HOME, pre_pick, pick, pre_pick, pre_place, place, pre_place, HOME]
+    return np.array([ik_2link(x, y, L1, L2) for x, y in points])
+```
+
+```python run title="The waypoints in degrees"
+Q = joint_waypoints(PICK, PLACE, CLEARANCE)
+names = ["home", "pre-pick", "pick", "pre-pick", "pre-place", "place", "pre-place", "home"]
+for name, (t1, t2) in zip(names, Q):
+    print(f"{name:>10}: shoulder {math.degrees(t1):6.1f}°, elbow {math.degrees(t2):7.1f}°")
+```
+
+---
+
+<Milestone n={2} title="One smooth segment" />
+
+Between two waypoints, move every joint with a quintic: it starts and ends at rest, with no jump in acceleration. With $s = t / T$ clipped to between 0 and 1:
+
+$$
+q = q_0 + (q_1 - q_0)(10 s^3 - 15 s^4 + 6 s^5)
+\qquad
+\dot q = \frac{q_1 - q_0}{T}(30 s^2 - 60 s^3 + 30 s^4)
+$$
+
+Write it with NumPy, so `q0` and `q1` can be single angles or arrays of both joints' angles.
+
+```python exercise title="quintic(q0, q1, T, t)" hint="s = np.clip(t / T, 0.0, 1.0); d = np.asarray(q1, dtype=float) - np.asarray(q0, dtype=float). q = q0 + d * (10*s**3 - 15*s**4 + 6*s**5); qd = d / T * (30*s**2 - 60*s**3 + 30*s**4). Return q, qd."
+import numpy as np
+
+def quintic(q0, q1, T, t):
+    # position and velocity at time t (0 <= t <= T) of a quintic move from q0 to q1 taking T seconds
+    # q0 and q1 may be numbers or numpy arrays; return (q, qd)
+    ...
+```
+
+```python tests
+_q, _qd = quintic(0.0, 1.0, 2.0, 0.0)
+assert abs(_q) < 1e-12 and abs(_qd) < 1e-12, "at t = 0: at q0 and not moving"
+_q, _qd = quintic(0.0, 1.0, 2.0, 2.0)
+assert abs(_q - 1) < 1e-12 and abs(_qd) < 1e-12, "at t = T: at q1 and stopped"
+_q, _qd = quintic(0.0, 1.0, 2.0, 1.0)
+assert abs(_q - 0.5) < 1e-12, "halfway in time, a quintic is halfway in position"
+assert abs(_qd - 1.875 * 1.0 / 2.0) < 1e-12, "the peak speed, halfway, is 1.875 * (q1 - q0) / T"
+_q, _qd = quintic(np.array([0.0, 1.0]), np.array([1.0, -1.0]), 1.0, 0.25)
+assert np.allclose(_q, [0.103515625, 1 - 2 * 0.103515625]), "it should work for both joints at once, given numpy arrays"
+_q, _qd = quintic(0.2, 0.8, 1.5, 3.0)
+assert abs(_q - 0.8) < 1e-12 and abs(_qd) < 1e-12, "after the end, stay at q1 (clip s to 1)"
+```
+
+```python solution
+import numpy as np
+
+def quintic(q0, q1, T, t):
+    s = np.clip(np.asarray(t, dtype=float) / T, 0.0, 1.0)
+    d = np.asarray(q1, dtype=float) - np.asarray(q0, dtype=float)
+    q = q0 + d * (10 * s**3 - 15 * s**4 + 6 * s**5)
+    qd = d / T * (30 * s**2 - 60 * s**3 + 30 * s**4)
+    return q, qd
+```
+
+---
+
+<Milestone n={3} title="The whole move" />
+
+Now stitch the seven segments together. For segment `i` (from waypoint `i` to `i + 1`, taking `durations[i]` seconds), take `n = round(T / dt)` samples at times `0, dt, 2 dt, …` into the segment. Don't sample its end: the next segment starts there. After the last segment, add one final sample at the last waypoint, standing still.
+
+Return four arrays: the times, the joint angles, the joint velocities, and which segment each sample belongs to (you'll need that to know when the part is in the gripper).
+
+```python exercise title="build_trajectory(Q, durations, dt)" hint="Keep lists ts, qs, qds, segs and a running start time t0 = 0. For each segment i with duration T: for k in range(round(T / dt)): q, qd = quintic(Q[i], Q[i + 1], T, k * dt), then append t0 + k * dt, q, qd and i. Then t0 += T. At the end append t0, Q[-1], np.zeros(2), len(durations) - 1, and return np.array of each list."
+import numpy as np
+
+def build_trajectory(Q, durations, dt):
+    # return t (N,), q (N, 2), qd (N, 2), seg (N,) for the whole move through the waypoints Q
+    ...
+```
+
+```python tests
+_Q = joint_waypoints(PICK, PLACE, CLEARANCE)
+_t, _q, _qd, _seg = build_trajectory(_Q, DURATIONS, DT)
+assert len(_t) == len(_q) == len(_qd) == len(_seg), "all four arrays should have one entry per sample"
+assert len(_t) == 621, f"6.2 s at 0.01 s per sample, plus the final sample, is 621 samples; got {len(_t)}"
+assert abs(_t[-1] - 6.2) < 1e-9, "the last sample should be at the total time, 6.2 s"
+assert np.allclose(_q[0], _Q[0]) and np.allclose(_q[-1], _Q[-1]), "start and end at home"
+assert np.allclose(_qd[0], 0) and np.allclose(_qd[-1], 0), "start and end at rest"
+assert _seg[0] == 0 and _seg[-1] == 6 and _seg[150] == 1, "seg should say which segment each sample is in (sample 150, at 1.5 s, is in segment 1)"
+assert np.allclose(_q[100], _Q[1]), "at 1.0 s the arm should be exactly at the pre-pick pose"
+assert np.max(np.abs(np.diff(_q, axis=0))) < 0.05, "the joint angles should change smoothly from sample to sample"
+```
+
+```python solution
+import numpy as np
+
+def build_trajectory(Q, durations, dt):
+    ts, qs, qds, segs = [], [], [], []
+    t0 = 0.0
+    for i, T in enumerate(durations):
+        for k in range(round(T / dt)):
+            q, qd = quintic(Q[i], Q[i + 1], T, k * dt)
+            ts.append(t0 + k * dt)
+            qs.append(q)
+            qds.append(qd)
+            segs.append(i)
+        t0 += T
+    ts.append(t0)
+    qs.append(np.asarray(Q[-1], dtype=float))
+    qds.append(np.zeros(2))
+    segs.append(len(durations) - 1)
+    return np.array(ts), np.array(qs), np.array(qds), np.array(segs)
+```
+
+How fast do the joints go with the first guess at the timing?
+
+```python run title="Check the speeds"
+Q = joint_waypoints(PICK, PLACE, CLEARANCE)
+t, q, qd, seg = build_trajectory(Q, DURATIONS, DT)
+print(f"total time {t[-1]:.1f} s, speed limit {math.degrees(SPEED_LIMIT):.0f}°/s")
+for i in range(len(DURATIONS)):
+    peak = math.degrees(np.abs(qd[seg == i]).max())
+    print(f"segment {i}: {DURATIONS[i]:.1f} s, fastest joint {peak:5.1f}°/s  {'TOO FAST' if peak > math.degrees(SPEED_LIMIT) else 'ok'}")
+```
+
+Three segments are too fast: the swing from home down to the conveyor, the move across to the tray, and the swing back home. The short up-and-down moves are fine.
+
+---
+
+<Milestone n={4} title="Slow down where you must" />
+
+A quintic's top speed, halfway through, is $1.875 \times |q_1 - q_0| / T$. Set that equal to the speed limit and solve for $T$: the shortest time a segment can take is $1.875 \times |q_1 - q_0| / v_\text{max}$. Both joints have to obey it, so use whichever joint moves further.
+
+```python exercise title="min_durations(Q, v_max)" hint="dq = np.abs(np.diff(np.asarray(Q, dtype=float), axis=0)) gives each joint's change per segment, shape (7, 2). Return 1.875 * dq.max(axis=1) / v_max."
+import numpy as np
+
+def min_durations(Q, v_max):
+    # shortest duration of each segment (one per pair of consecutive waypoints)
+    # so that no joint's quintic goes faster than v_max
+    ...
+```
+
+```python tests
+_Q = joint_waypoints(PICK, PLACE, CLEARANCE)
+_m = np.asarray(min_durations(_Q, SPEED_LIMIT), dtype=float)
+assert _m.shape == (7,), f"one duration per segment: 7 for 8 waypoints, got shape {_m.shape}"
+assert np.allclose(_m, [1.402, 0.290, 0.290, 1.261, 0.398, 0.398, 1.599], atol=1e-3), f"expected about [1.40, 0.29, 0.29, 1.26, 0.40, 0.40, 1.60] s, got {np.round(_m, 3)}"
+assert np.allclose(min_durations([[0, 0], [1, -2]], 1.0), [3.75]), "use the joint that moves furthest: |-2| * 1.875 / 1 = 3.75 s"
+```
+
+```python solution
+import numpy as np
+
+def min_durations(Q, v_max):
+    dq = np.abs(np.diff(np.asarray(Q, dtype=float), axis=0))
+    return 1.875 * dq.max(axis=1) / v_max
+```
+
+Keep your first guess wherever it was already slow enough, and stretch the others to their minimum:
+
+```python run title="Retime and check again"
+durations = np.maximum(DURATIONS, min_durations(Q, SPEED_LIMIT))
+t, q, qd, seg = build_trajectory(Q, durations, DT)
+print("durations:", np.round(durations, 2))
+print(f"total time {t[-1]:.2f} s (was {sum(DURATIONS):.1f} s)")
+print(f"fastest joint now {math.degrees(np.abs(qd).max()):.1f}°/s")
+```
+
+The job takes 7.46 s instead of 6.2 s, and the fastest joint just touches 90°/s.
+
+---
+
+<Milestone n={5} title="Can it hold the part?" />
+
+The part is in the gripper from the grasp to the release: segments 2, 3 and 4 (pick up, move across, lower into the tray). Compute the gravity torques at every sample, with the payload only on those segments.
+
+```python exercise title="torque_profile(q, seg, payload)" hint="Loop over zip(q, seg). carrying = 2 <= s <= 4. Append gravity_torques(qi, (M1, M2), (L1, L2), payload if carrying else 0.0). Return np.array of the list."
+import numpy as np
+
+def torque_profile(q, seg, payload):
+    # (N, 2) array of shoulder and elbow gravity torques along the trajectory,
+    # with `payload` kg in the gripper during segments 2, 3 and 4 only
+    ...
+```
+
+```python tests
+_Q = joint_waypoints(PICK, PLACE, CLEARANCE)
+_t, _q, _qd, _seg = build_trajectory(_Q, np.maximum(DURATIONS, min_durations(_Q, SPEED_LIMIT)), DT)
+_tau0 = np.asarray(torque_profile(_q, _seg, 0.0), dtype=float)
+_tau1 = np.asarray(torque_profile(_q, _seg, 1.0), dtype=float)
+assert _tau1.shape == (len(_q), 2), f"one (shoulder, elbow) pair per sample, shape ({len(_q)}, 2); got {_tau1.shape}"
+assert np.allclose(_tau0[0], gravity_torques(_Q[0], (M1, M2), (L1, L2), 0.0)), "the first sample is at home, with nothing in the gripper"
+_free = (_seg < 2) | (_seg > 4)
+assert np.allclose(_tau0[_free], _tau1[_free]), "outside segments 2 to 4 the gripper is empty: the payload shouldn't change the torques there"
+assert np.all(_tau1[~_free, 0] > _tau0[~_free, 0]), "while carrying, the 1 kg part should add shoulder torque"
+assert abs(np.abs(_tau1[:, 0]).max() - 31.34) < 0.05, f"with 1 kg the peak shoulder torque should be about 31.3 N·m, got {np.abs(_tau1[:, 0]).max():.2f}"
+```
+
+```python solution
+import numpy as np
+
+def torque_profile(q, seg, payload):
+    out = []
+    for qi, s in zip(q, seg):
+        carrying = 2 <= s <= 4
+        out.append(gravity_torques(qi, (M1, M2), (L1, L2), payload if carrying else 0.0))
+    return np.array(out)
+```
+
+```python run title="Check the motors"
+for payload in [1.0, 2.5]:
+    tau = torque_profile(q, seg, payload)
+    peak = np.abs(tau).max(axis=0)
+    ok = peak <= LIMITS
+    print(f"{payload} kg: shoulder peak {peak[0]:5.1f} of {LIMITS[0]:.0f} N·m {'ok' if ok[0] else 'OVER'}, "
+          f"elbow peak {peak[1]:4.1f} of {LIMITS[1]:.0f} N·m {'ok' if ok[1] else 'OVER'}")
+i = np.abs(torque_profile(q, seg, 1.0)[:, 0]).argmax()
+print(f"the shoulder works hardest at t = {t[i]:.2f} s, with the hand at ({fk(*q[i])[0]:.2f}, {fk(*q[i])[1]:.2f})")
+```
+
+With 1 kg the shoulder peaks at 31.3 N·m, comfortably under its 40. A 2.5 kg part pushes it to 41.9 N·m: over the limit, and the arm would sag or stop. The hardest moment is the instant it lifts the part, reaching furthest out over the conveyor.
+
+---
+
+<Milestone n={6} title="See the whole job" />
+
+Last, the hand's path: run forward kinematics on every sample.
+
+```python exercise title="hand_path(q)" hint="Return np.array([fk(t1, t2) for t1, t2 in q])."
+import numpy as np
+
+def hand_path(q):
+    # (N, 2) array of hand positions (x, y), one per sample of q
+    ...
+```
+
+```python tests
+_hp = np.asarray(hand_path(q), dtype=float)
+assert _hp.shape == (len(q), 2), f"one (x, y) per sample: shape ({len(q)}, 2), got {_hp.shape}"
+assert np.allclose(_hp[0], HOME) and np.allclose(_hp[-1], HOME), "the path should start and end at HOME"
+assert np.min(np.hypot(_hp[:, 0] - PICK[0], _hp[:, 1] - PICK[1])) < 1e-9, "the path should pass exactly through the pick point"
+```
+
+```python solution
+import numpy as np
+
+def hand_path(q):
+    return np.array([fk(t1, t2) for t1, t2 in q])
+```
+
+```python run autorun title="The plan, start to finish"
+import matplotlib.pyplot as plt
+
+hp = hand_path(q)
+tau = torque_profile(q, seg, 1.0)
+carrying = (seg >= 2) & (seg <= 4)
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4.4))
+left.plot(hp[:, 0], hp[:, 1], label="hand path")
+left.plot(hp[carrying, 0], hp[carrying, 1], ".", markersize=3, label="carrying the part")
+for name, (x, y) in [("home", HOME), ("pick", PICK), ("place", PLACE)]:
+    left.plot(x, y, "o")
+    left.annotate(name, (x, y), textcoords="offset points", xytext=(6, 6))
+for t1, t2 in Q[[0, 2, 5]]:
+    ex, ey = L1 * math.cos(t1), L1 * math.sin(t1)
+    hx, hy = fk(t1, t2)
+    left.plot([0, ex, hx], [0, ey, hy], color="0.5", alpha=0.6)
+left.set_aspect("equal")
+left.set_title("Where the hand goes")
+left.legend(loc="lower left")
+
+right.plot(t, tau[:, 0], label="shoulder")
+right.plot(t, tau[:, 1], label="elbow")
+right.axhline(LIMITS[0], linestyle="--", label="shoulder limit")
+right.axhline(LIMITS[1], linestyle=":", label="elbow limit")
+right.set_xlabel("time (s)")
+right.set_ylabel("gravity torque (N·m)")
+right.set_title("Torque along the way, 1 kg part")
+right.legend(loc="lower right")
+plt.show()
+```
+
+The long joint-space moves curve. The short moves at the conveyor and the tray look straight up and down, but they're joint-space too, so they stray from the vertical by up to 7 mm. A real cell would make those last centimetres Cartesian, as in the last lesson. The torque plot steps up when the part goes into the gripper and drops when it's released.
+
+---
+
+## You built a *pick-and-place* planner
+
+You took a pick and a place and turned them into a complete, timed motion: waypoints through IK, smooth quintic segments, retimed to respect the joints' speed limits, and checked against what the motors can hold with the part in the gripper.
+
+<Recap>
+
+- **Waypoints** (home, pre-pick, pick, pre-place, place) became joint angles with IK.
+- **Quintic** segments start and stop smoothly; their peak speed is $1.875\,|\Delta q|/T$, which sets each segment's **minimum duration**.
+- **Gravity torques** along the path, with the payload only while it's held, show where the motors work hardest: here, lifting the part at full reach.
+- This arm carries 1 kg comfortably; 2.5 kg exceeds the shoulder's 40 N·m.
+
+</Recap>
+
+<Stretch>
+
+- Find the heaviest part this plan can carry. Torque grows in a straight line with payload, so `tau(p) = tau(0) + p × (tau(1) − tau(0))`. (You should get about 2.2 kg.)
+- Move `PICK` closer to the shoulder and see how much heavier a part the arm can lift.
+- Add the torque needed to *accelerate* the links: differentiate `qd` to get `qdd`, and for a rough estimate treat each link as a point mass at its centre. How much does it add to the peak?
+- Replace the joint-space move across (segment 3) with a straight Cartesian line, using IK at every sample. Does any joint now go faster than 90°/s?
+
+</Stretch>
+
+Next chapter: robots that don't roll or reach, but walk.

@@ -1,0 +1,216 @@
+## The whole *job*
+
+You pick up a mug without thinking. A robot has to do every part of it on purpose, and in order:
+
+1. **Perceive**: find the object and work out where it is, in the robot's own frame.
+2. **Choose a grasp**: where the fingers go and how the hand is turned.
+3. **Plan the waypoints**: a pose above the object, the grasp itself, a lift, a pose above the destination, the place, and a way out.
+4. **Move**: IK at every waypoint, a smooth trajectory between each pair.
+5. **Grasp and check**: close the gripper and make sure something is actually in it.
+6. **Place and retreat**: put it down, let go, back away.
+
+Every chapter so far feeds into this list. Robot vision finds the object, frames and transforms move it into the robot's frame, IK and trajectories move the arm, statics says whether it can carry the load, and grasping says whether it will hold.
+
+<Analogy title="Threading a needle">
+You don't thread a needle in one sweep of the arm. You bring the thread close quickly, pause just in front of the eye, then push it through slowly and carefully. Robots do the same: a fast move to somewhere close and safe, then a slow, straight final approach.
+</Analogy>
+
+---
+
+## Where *is* it?
+
+A camera looking at the table runs an object detector (from the Robot vision chapter), which draws a box around the block in the image. The middle of the box is a **pixel**, $(u, v)$. A depth camera also says how far away that pixel is: the **depth**, $Z$, along the camera's viewing direction.
+
+The pinhole model, run backwards, turns pixel plus depth into a 3D point in the **camera frame**:
+
+$$
+X = \frac{(u - c_x)\,Z}{f_x}, \qquad Y = \frac{(v - c_y)\,Z}{f_y}
+$$
+
+where $f_x, f_y$ are the focal lengths in pixels and $(c_x, c_y)$ is the image centre. In words: how far the pixel is from the centre, scaled by how far away the object is.
+
+But the arm needs the point in its **base frame**, not the camera's. That's a transform from the Frames & transforms chapter: in 3D it's a 4×4 matrix, $T_\text{base←cam}$, measured once when the camera is mounted (**camera calibration**). Put a 1 on the end of the point, multiply, and drop the 1 again.
+
+```python setup
+import math
+import numpy as np
+
+FX = FY = 600.0          # focal lengths, pixels
+CX, CY = 320.0, 240.0    # image centre for a 640 x 480 image
+
+# the camera hangs 0.75 m above the table, at x = 0.45 m, looking straight down.
+# its x axis matches the base's x; its y and z axes point the opposite way to the base's.
+T_BASE_CAM = np.array([
+    [1.0,  0.0,  0.0, 0.45],
+    [0.0, -1.0,  0.0, 0.00],
+    [0.0,  0.0, -1.0, 0.75],
+    [0.0,  0.0,  0.0, 1.00],
+])
+```
+
+```python exercise title="pixel_to_base(u, v, depth, T_base_cam)" hint="X = (u - CX) * depth / FX, Y = (v - CY) * depth / FY, Z = depth. Then p = T_base_cam @ np.array([X, Y, Z, 1.0]) and return p[:3]."
+import numpy as np
+
+def pixel_to_base(u, v, depth, T_base_cam):
+    # 1. back-project the pixel to a 3D point (X, Y, Z) in the camera frame, using FX, FY, CX, CY
+    # 2. move it into the base frame with the 4x4 transform T_base_cam
+    # return (x, y, z) in metres, in the base frame
+    ...
+```
+
+```python tests
+_p = np.asarray(pixel_to_base(320, 240, 0.75, T_BASE_CAM), dtype=float)
+assert _p.shape == (3,), "return three numbers: x, y and z in the base frame"
+assert np.allclose(_p, [0.45, 0.0, 0.0]), f"the centre pixel at 0.75 m is the table right under the camera, (0.45, 0, 0); got {np.round(_p, 3)}"
+_p = np.asarray(pixel_to_base(395, 165, 0.72, T_BASE_CAM), dtype=float)
+assert np.allclose(_p, [0.54, 0.09, 0.03]), f"the block at pixel (395, 165), 0.72 m away, should be at (0.54, 0.09, 0.03) in the base frame; got {np.round(_p, 3)}"
+_p = np.asarray(pixel_to_base(380, 240, 1.0, np.eye(4)), dtype=float)
+assert np.allclose(_p, [0.1, 0.0, 1.0]), "with the identity transform you should get the camera-frame point: 60 px right at 1 m is X = 0.1 m"
+_p = np.asarray(pixel_to_base(320, 300, 2.0, np.eye(4)), dtype=float)
+assert np.allclose(_p, [0.0, 0.2, 2.0]), "use v and FY for Y: 60 px down at 2 m is Y = 0.2 m"
+```
+
+```python solution
+import numpy as np
+
+def pixel_to_base(u, v, depth, T_base_cam):
+    X = (u - CX) * depth / FX
+    Y = (v - CY) * depth / FY
+    p = T_base_cam @ np.array([X, Y, depth, 1.0])
+    return p[:3]
+```
+
+The block is at (0.54, 0.09, 0.03): 54 cm in front of the robot, 9 cm to the side, its top 3 cm above the table.
+
+<UnderTheHood title="Where 2 cm of error comes from">
+At 0.72 m, one pixel covers 0.72 / 600 = 1.2 mm on the table. A detector box that's off by 8 pixels, a depth reading a few millimetres noisy, and a camera calibration a degree out (which at 0.75 m shifts everything by 1.3 cm) add up to a couple of centimetres quite easily. Good systems measure the whole chain by touching known points with the gripper, and many put a second camera on the wrist to take a closer look just before grasping.
+</UnderTheHood>
+
+---
+
+## Approach from *above*
+
+Now the arm has a target. It doesn't fly straight at it. Pick-and-place robots use a few standard **waypoints**:
+
+- **Pre-grasp**: a pose a little above the object (here 12 cm), with the gripper already pointing the right way and the fingers wide open. The move from home to here is a fast **joint-space** move through open air.
+- **Grasp**: a slow, straight **Cartesian** move down from the pre-grasp. The fingers arrive from directly above, so they can't sweep into the object or its neighbours.
+- **Lift**, **pre-place**, **place** and **retreat** follow the same pattern: fast through free space, slow and straight near anything solid.
+
+<PickAndPlace />
+
+Run the whole job, or step through it one phase at a time. Then set the perception error to 2 cm: the robot now thinks the block is 2 cm to the left of where it really is. The fingers are open 10 cm round a 4 cm block, so even 2 cm off, they come down on either side of it. As they close, the right finger meets the block first and pushes it into the middle. The error is gone before the lift.
+
+Now skip the pre-grasp. The arm goes straight from home to the grasp pose in one joint-space move, and its curved path brings the fingers in from the side, right through the block.
+
+<Quiz
+  question="Why is the last part of the approach a slow, straight line, rather than part of the fast joint-space move?"
+  options={["Joint-space moves can't end at an exact pose", "So the fingers arrive from a known direction and can't sweep into the object", "IK only works for straight lines", "To save energy"]}
+  answer={1}
+  feedback={["Joint-space moves end exactly where IK says. The problem is the route they take there.", null, "IK works for any single pose. Straight lines need it at every step, which is the extra cost.", "Slow straight moves don't save energy. They're about where the fingers go."]}
+  explain="A joint-space move only promises where it ends. Its path curves, so the fingers could arrive at an angle and hit the block. A straight descent from a pre-grasp pose keeps them clear, and slowing down gives time to stop if something feels wrong."
+/>
+
+<DeepDive title="Planning the moves around obstacles">
+In a cluttered cell, even the "free space" moves need checking. Motion planners such as those in MoveIt search the arm's **configuration space**, the space of all joint angles, for a collision-free path between waypoints. A sampling planner like RRT (from the Path planning chapter) grows a tree of joint configurations, checking each against a model of the robot and the scene. The result is then shortened, smoothed and timed with a profile like the ones in Smooth moves.
+
+Grasp choice and motion planning interact: a grasp the arm can't reach without hitting the bin wall is useless. Real systems generate many candidate grasps, rank them by grasp quality, and try them in order until one has a reachable, collision-free plan.
+</DeepDive>
+
+---
+
+## Touch *gently*
+
+At the end of a descent, the fingers or the object touch something solid. A normal position controller is very **stiff**: it pushes as hard as it can to stay exactly on its planned path. If the table is 1 cm higher than the robot thinks, a stiff controller tries to drive the hand 1 cm into it.
+
+The fix is to make the arm behave like a spring with a shock absorber. This is **impedance control**: the hand is pulled towards its target with a force proportional to the distance, and slowed by a force proportional to the speed:
+
+$$
+F = k\,(x_\text{target} - x) + d\,(v_\text{target} - v)
+$$
+
+Pick a small **stiffness** $k$, and a 1 cm error becomes a gentle push instead of a crunch. Here's a 2 kg hand coming down at 5 cm/s, aiming 1 cm into a hard table, once stiff and once soft.
+
+```python run autorun title="Stiff or soft, aiming 1 cm too low"
+import matplotlib.pyplot as plt
+
+m, k_table = 2.0, 50_000.0             # hand mass (kg), table stiffness (N/m); gravity is compensated
+dt = 0.0005
+t = np.arange(0, 1.5, dt)
+
+def target(ti):
+    """Come down from 5 cm at 5 cm/s, and stop at 1 cm below the table top."""
+    return max(-0.01, 0.05 - 0.05 * ti)
+
+def touch(k):
+    d = 2 * math.sqrt(k * m)           # enough damping that it doesn't bounce
+    x, v, forces = 0.05, 0.0, []
+    for ti in t:
+        x_target = target(ti)
+        v_target = -0.05 if x_target > -0.01 else 0.0
+        f_hand = k * (x_target - x) + d * (v_target - v)
+        f_table = k_table * max(0.0, -x)   # the table only pushes when the hand is pressing into it
+        v += (f_hand + f_table) / m * dt
+        x += v * dt
+        forces.append(f_table)
+    return np.array(forces)
+
+for k, name in [(20_000.0, "stiff, k = 20,000 N/m"), (500.0, "soft, k = 500 N/m")]:
+    f = touch(k)
+    plt.plot(t, f, label=name)
+    print(f"{name}: presses on the table with {f[-1]:.1f} N")
+plt.xlabel("time (s)")
+plt.ylabel("force on the table (N)")
+plt.legend()
+plt.title("Same 1 cm error, very different push")
+plt.show()
+```
+
+The stiff hand ends up pressing with about 143 N, the weight of a 14.6 kg mass, enough to crush the object or trip a safety stop. The soft one settles at about 5 N, after a brief bump of 16 to 17 N as it lands. Pick-and-place robots switch to a soft setting for the last centimetres of a grasp or a place, and stop when the force says they've arrived.
+
+<UnderTheHood title="Feeling the contact">
+To control force, the robot has to sense it. Some arms carry a **force-torque sensor** at the wrist that measures all six components of force and twist. Others estimate it from the **motor currents**, since a motor's torque is close to proportional to its current; that's cheaper but noisier, and gearbox friction hides small forces. Collaborative robots (**cobots**) use either to stop when they bump into a person.
+
+There are two ways to build the spring. **Impedance control** measures motion and commands force, as above; it suits torque-controlled arms. **Admittance control** measures force and commands motion; it suits stiff, position-controlled industrial arms with a wrist sensor. Hogan's papers on impedance control (1985) are the classic reference.
+</UnderTheHood>
+
+---
+
+## What goes *wrong*
+
+In a demo, pick and place looks easy. In a real warehouse or kitchen, each step fails sometimes, and a useful robot notices and recovers. A few of the usual suspects:
+
+- **Perception**: shiny, transparent or black objects confuse depth cameras. Objects touching each other merge into one detection.
+- **Calibration drift**: the camera gets bumped, and every position is now a few centimetres off.
+- **Grasp failures**: the object slips, the suction cup lands on a seam and loses its seal, the fingers close on nothing.
+- **Reach and collisions**: the best grasp needs a pose the arm can't reach, or the path hits the bin wall.
+- **The world moves**: someone nudges the object, or it tips over as the gripper closes.
+
+The defence is to **check after every step**. Did the fingers stop at the object's width, or close fully on nothing? Is the vacuum pressure holding? Does the wrist camera still see the object in the gripper after the lift? If not, back off, look again and retry, maybe with a different grasp.
+
+<Quiz
+  question="After closing, a parallel-jaw gripper reports its fingers are 0 mm apart. What happened?"
+  options={["A perfect grasp: the fingers are tight on the object", "It missed: nothing is between the fingers", "The object is very thin, like a sheet of paper", "The gripper is broken"]}
+  answer={1}
+  feedback={["If something were between the fingers, they would have stopped at its width.", null, "Possible in principle, but a block 4 cm wide would stop them at 4 cm. Fully closed means nothing was there.", "More likely it missed. Check the cheap explanation first."]}
+  explain="Closing fully means the fingers met nothing. That's the simplest grasp check there is, and it catches most misses. The robot should back off, look again and retry."
+/>
+
+<DeepDive title="Learning and benchmarks">
+Much of the research in manipulation now goes into the steps that are hardest to hand-code: choosing grasps in clutter, recovering from failures, handling deformable things like cloth and cables. Learned grasp scorers (Dex-Net, GraspNet-1Billion), learned policies trained from demonstrations (ACT, Diffusion Policy) and large vision-language-action models all target these. The Amazon Picking Challenge (2015 to 2017) showed how hard plain bin picking is: the winning systems were mostly careful engineering of exactly the pipeline in this lesson, with suction, depth cameras, and lots of checking and retrying. The Robots that learn chapter picks up the learning side.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Pick and place is a pipeline: **perceive, choose a grasp, plan waypoints, move, grasp and check, place, retreat**.
+- Perception gives a pixel and a depth; back-projection makes a point in the camera frame, and a calibrated **transform** puts it in the base frame.
+- **Pre-grasp** and **pre-place** poses split each move into a fast joint-space part and a slow, straight Cartesian part, which also absorbs small perception errors.
+- **Impedance control** makes the hand act like a spring and damper, so contact errors turn into gentle forces.
+- Every step can fail. **Check** after each one and retry.
+
+</Recap>
+
+Next: the project. You'll plan a full pick-and-place motion for an arm and check that its motors can carry the load.

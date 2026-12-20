@@ -1,0 +1,295 @@
+## Where, and *when*
+
+Inverse kinematics tells an arm which joint angles put its hand on a target. It says nothing about how to get there. Hand a motor controller the new angles all at once and it will try to jump: full power, a violent swing, a big overshoot, and a lot of shaking at the end.
+
+Real motors can't jump. Each joint has a **top speed** and a **top acceleration**, set by the motor, the gearbox and the weight it's moving. Ask for more and the controller falls behind, the arm overshoots, or a fuse blows.
+
+So robots plan two things:
+
+- A **path** says *where*: the shape the hand or the joints follow.
+- A **trajectory** says *where and when*: the path plus a time for every point on it, so it also fixes the speed and acceleration all the way along.
+
+The controller then follows the trajectory one small step at a time, like a learner driver following a car in front instead of being told only the destination.
+
+<Analogy title="A lift between floors">
+A lift knows where it's going before the doors close: the path is "up three floors". What makes it comfortable is the trajectory. It speeds up gently, cruises, and slows down gently, so your stomach never notices. A lift that went straight to full speed would throw you on the floor.
+</Analogy>
+
+<Quiz
+  question="Which of these is a trajectory, not just a path?"
+  options={["Move the hand along the straight line from A to B", "Turn the shoulder from 0° to 90°", "Turn the shoulder from 0° to 90°, reaching 45° after 1 s and stopping at 2 s", "Keep the elbow away from the table"]}
+  answer={2}
+  feedback={["That's the shape of the move. It doesn't say how fast.", "Start and end, but no timing.", null, "That's a constraint on the path, not a timing."]}
+  explain="A trajectory gives a time for every point, so you know the position, speed and acceleration at any moment."
+/>
+
+---
+
+## Speed up, cruise, *slow down*
+
+The most common timing in industry is the **trapezoidal velocity profile**. The joint speeds up at its top acceleration, cruises at its top speed, then slows down at the same rate and stops exactly on the target. Plot its speed against time and you get a trapezoid.
+
+<Predict
+  question="A joint must turn 90°. Its top speed is 60°/s and its top acceleration is 120°/s². How long does the move take?"
+  min={0}
+  max={4}
+  step={0.1}
+  unit=" s"
+  answer={2}
+  tolerance={0.15}
+  explain="2.0 s. Speeding up to 60°/s takes 0.5 s and covers 15°; slowing down takes the same. That leaves 60° to cruise at 60°/s: 1 s. Total 0.5 + 1 + 0.5 = 2 s."
+/>
+
+<MotionProfile />
+
+Press Play and watch the joint. Then slide the distance down below 30°. The flat top disappears: the joint has to start braking before it ever reaches top speed, and the trapezoid becomes a **triangle**. Raise the top acceleration and the sloped sides get steeper, so the move gets shorter.
+
+<UnderTheHood title="The duration in one line">
+Speeding up from rest to the top speed $v$ at acceleration $a$ takes $v / a$ seconds and covers $v^2 / 2a$. Slowing down takes the same again. Whatever distance $d$ is left is covered at speed $v$. Add up the times and most of it cancels:
+
+$$
+T = \frac{d}{v} + \frac{v}{a}
+$$
+
+For the move above: $90/60 + 60/120 = 1.5 + 0.5 = 2$ s.
+
+The trapezoid needs room to cruise: the two ramps alone cover $v^2/a$, which is $60^2/120 = 30°$. Shorter than that, the joint only reaches a peak speed of $\sqrt{d\,a}$, and the same formula works with that peak speed in place of $v$. That's the triangle.
+</UnderTheHood>
+
+---
+
+## Write the *profile*
+
+A controller asks "where should the joint be now?" every few milliseconds. Write the function that answers. The starter code works out the peak speed, the time spent accelerating and the total time. Your job is the position in each of the three phases:
+
+- **speeding up** ($t$ < `t_acc`): position $= \tfrac{1}{2} a\, t^2$
+- **cruising**: the distance covered while speeding up, plus `v_peak` × the time spent cruising so far
+- **slowing down** ($t$ > `T - t_acc`): the mirror image of speeding up, $\text{distance} - \tfrac{1}{2} a\,(T - t)^2$
+
+Before the start it's 0, after the end it's `distance`.
+
+```python setup
+import math
+import numpy as np
+
+L1, L2 = 1.0, 0.6
+
+def fk(theta1, theta2, l1=L1, l2=L2):
+    """Forward kinematics of a two-link arm (radians in, metres out)."""
+    x = l1 * math.cos(theta1) + l2 * math.cos(theta1 + theta2)
+    y = l1 * math.sin(theta1) + l2 * math.sin(theta1 + theta2)
+    return x, y
+
+def ik_2link(x, y, l1, l2, elbow_up=True):
+    """Two-link IK from the Inverse kinematics chapter. None if out of reach."""
+    c = (x**2 + y**2 - l1**2 - l2**2) / (2 * l1 * l2)
+    if c > 1 or c < -1:
+        return None
+    theta2 = -math.acos(c) if elbow_up else math.acos(c)
+    return math.atan2(y, x) - math.atan2(l2 * math.sin(theta2), l1 + l2 * math.cos(theta2)), theta2
+
+def trapezoid(t, distance, v_max, a_max):
+    """A working version, so the plots below run before you finish the exercise. Yours replaces it."""
+    v_peak = min(v_max, math.sqrt(distance * a_max))
+    t_acc = v_peak / a_max
+    T = distance / v_peak + t_acc
+    if t <= 0:
+        return 0.0
+    if t < t_acc:
+        return 0.5 * a_max * t**2
+    if t < T - t_acc:
+        return 0.5 * a_max * t_acc**2 + v_peak * (t - t_acc)
+    if t < T:
+        return distance - 0.5 * a_max * (T - t) ** 2
+    return float(distance)
+```
+
+```python exercise title="trapezoid(t, distance, v_max, a_max)" hint="Use if/elif on t: t <= 0 → 0; t < t_acc → 0.5 * a_max * t**2; t < T - t_acc → 0.5 * a_max * t_acc**2 + v_peak * (t - t_acc); t < T → distance - 0.5 * a_max * (T - t)**2; otherwise distance."
+import math
+
+def trapezoid(t, distance, v_max, a_max):
+    # position at time t of a move from 0 to `distance` (any unit: degrees, radians, metres)
+    v_peak = min(v_max, math.sqrt(distance * a_max))   # short moves never reach v_max
+    t_acc = v_peak / a_max                             # time spent speeding up (and slowing down)
+    T = distance / v_peak + t_acc                      # total duration
+    ...
+```
+
+```python tests
+assert trapezoid(0, 90, 60, 120) == 0, "at t = 0 the joint hasn't moved"
+assert trapezoid(-1, 90, 60, 120) == 0, "before the start, the position is 0"
+assert abs(trapezoid(0.5, 90, 60, 120) - 15) < 1e-9, "after 0.5 s of speeding up at 120°/s² it should have turned 15°"
+assert abs(trapezoid(0.25, 90, 60, 120) - 3.75) < 1e-9, "while speeding up, position = 0.5 * a * t**2 (3.75° at 0.25 s)"
+assert abs(trapezoid(1.0, 90, 60, 120) - 45) < 1e-9, "halfway through (1 s) it should be at 45°, cruising"
+assert abs(trapezoid(1.75, 90, 60, 120) - 86.25) < 1e-9, "while slowing down, position = distance - 0.5 * a * (T - t)**2 (86.25° at 1.75 s)"
+assert abs(trapezoid(2.0, 90, 60, 120) - 90) < 1e-9, "at T = 2 s it should arrive at 90°"
+assert trapezoid(5.0, 90, 60, 120) == 90, "after the end it stays at the target"
+_T = 2 * math.sqrt(10 / 120)
+assert abs(trapezoid(_T / 2, 10, 60, 120) - 5) < 1e-9, "a short 10° move is a triangle: halfway in time, it's halfway in angle"
+assert abs(trapezoid(_T, 10, 60, 120) - 10) < 1e-9, "the 10° triangle move should end on 10°"
+```
+
+```python solution
+import math
+
+def trapezoid(t, distance, v_max, a_max):
+    v_peak = min(v_max, math.sqrt(distance * a_max))
+    t_acc = v_peak / a_max
+    T = distance / v_peak + t_acc
+    if t <= 0:
+        return 0.0
+    if t < t_acc:
+        return 0.5 * a_max * t**2
+    if t < T - t_acc:
+        return 0.5 * a_max * t_acc**2 + v_peak * (t - t_acc)
+    if t < T:
+        return distance - 0.5 * a_max * (T - t) ** 2
+    return float(distance)
+```
+
+Now plot a long move and a short one. The speed comes from the positions: the change in position over each small time step.
+
+```python run autorun title="A trapezoid and a triangle"
+import matplotlib.pyplot as plt
+
+dt = 0.01
+t = np.arange(0, 2.5, dt)
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 5.5), sharex=True)
+for distance in [90, 20]:
+    angle = np.array([trapezoid(ti, distance, 60, 120) for ti in t])
+    speed = np.diff(angle) / dt
+    top.plot(t, angle, label=f"turn {distance}°")
+    bottom.plot(t[1:], speed, label=f"turn {distance}°")
+top.set_ylabel("angle (°)")
+bottom.set_ylabel("speed (°/s)")
+bottom.set_xlabel("time (s)")
+top.legend()
+top.set_title("Top speed 60°/s, top acceleration 120°/s²")
+plt.show()
+```
+
+The 20° move never gets above 49°/s: there isn't room to reach 60°/s and still stop in time.
+
+---
+
+## Smoother *curves*
+
+A trapezoid is as fast as the limits allow, but look at its acceleration: it jumps from zero to full in an instant, four times per move. The rate at which acceleration changes is called **jerk**, and an instant jump means a huge jerk. On a real arm, that's a kick that makes the links and gearboxes ring like a struck bell, and the hand wobbles at the end of every move.
+
+The fix is to use a smooth curve for the position, a **polynomial** in time:
+
+- A **cubic** (powers up to $t^3$) can start and stop at zero speed.
+- A **quintic** (powers up to $t^5$) can also start and stop at zero *acceleration*, so nothing jumps at all.
+
+<MotionProfile compare />
+
+All three shapes turn 90° in exactly 2 s. Switch between them and look at the bottom plot. The trapezoid's acceleration jumps four times, the cubic's jumps at the start and the end, the quintic's never jumps. The price is a higher peak speed: about 84°/s for the quintic against 67.5°/s for the trapezoid, because it spends longer creeping at the ends.
+
+<UnderTheHood title="The cubic and the quintic">
+Write the move in terms of the fraction of time gone, $\tau = t / T$, going from 0 to 1, and the fraction of the distance covered, $s(\tau)$, also from 0 to 1. Then
+
+$$
+\text{cubic: } s = 3\tau^2 - 2\tau^3
+\qquad
+\text{quintic: } s = 10\tau^3 - 15\tau^4 + 6\tau^5
+$$
+
+and the joint angle is $\theta(t) = \theta_\text{start} + s(t/T)\,(\theta_\text{end} - \theta_\text{start})$.
+
+The coefficients come from the boundary conditions. A cubic has four coefficients, so it can meet four conditions: position 0 and 1 at the ends, speed 0 at both ends. A quintic has six, enough to make the acceleration 0 at both ends too. Solving the small linear system gives the numbers above. Their peak speeds are $1.5\,d/T$ (cubic) and $1.875\,d/T$ (quintic), both reached halfway.
+
+```python
+tau = np.linspace(0, 1, 5)
+print(10 * tau**3 - 15 * tau**4 + 6 * tau**5)   # [0, 0.104, 0.5, 0.896, 1]
+```
+</UnderTheHood>
+
+<Quiz
+  question="A robot carries a glass of water. Which profile spills least, for the same move time?"
+  options={["Trapezoid: it reaches the lowest top speed", "Cubic: speed is zero at both ends", "Quintic: the acceleration never jumps"]}
+  answer={2}
+  feedback={["Low top speed helps, but its acceleration switches on and off in an instant. Each jump is a kick to the water.", "Better, but the acceleration still jumps at the start and the end, which gives the water a shove.", null]}
+  explain="Liquid sloshes when the acceleration changes suddenly. The quintic builds acceleration up and down smoothly, so the water is never kicked."
+/>
+
+<DeepDive title="S-curves, splines and time-optimal paths">
+Industrial controllers often use a **jerk-limited** or **S-curve** profile: a trapezoid whose corners are rounded by limiting jerk as well as acceleration and speed. It is nearly as fast as a trapezoid and nearly as smooth as a quintic. Libraries such as Ruckig compute these online, even when the target changes mid-move.
+
+When an arm must pass through several **via points** without stopping, planners join them with **splines**: piecewise cubics or quintics whose speed and acceleration match where pieces meet.
+
+For a given path, the fastest timing that respects every joint's limits is **time-optimal path parameterisation** (TOPP). It finds the speed along the path at each point by integrating forward at maximum acceleration and backward at maximum braking, and switching between the two (Bobrow, Dubowsky and Gibson, 1985). TOPP-RA (Pham and Pham, 2018) is a popular modern version.
+</DeepDive>
+
+---
+
+## Joint space or *Cartesian*?
+
+A move between two hand positions can be planned two ways.
+
+- **Joint space**: work out the start and end joint angles with IK, then move every joint from start to end with the same timing. Simple and cheap: IK only twice. But the hand doesn't go in a straight line. It curves.
+- **Cartesian space**: move the hand along the straight line from A to B, and solve IK at every step to find the joints. You know exactly where the hand goes, which matters when it's near a table or pushing a tool along a seam.
+
+<ArmInterpolation />
+
+In joint space the hand swings out in an arc, travelling about 2.7 m to cover a 2.3 m gap. Switch to Cartesian space: the hand goes straight, and the fastest joint now turns at about 160°/s instead of 100°/s.
+
+Now drag B down and to the left, so the line passes close to the shoulder. In Cartesian space the joints have to whip round to keep the hand on the line, and soon they'd need more than the motors' 180°/s. Drag further and the line crosses the hole in the middle, where no joint angles reach: the plan fails halfway. Joint space doesn't care: its path bends round the hole.
+
+<Quiz
+  question="A robot is sliding a glue nozzle along a straight seam on a car door. Which should it use?"
+  options={["Joint space: it's cheaper to compute", "Cartesian space: the nozzle must stay on the seam", "Either: both end at the same place"]}
+  answer={1}
+  feedback={["Cheaper, but the nozzle would curve away from the seam between the end points.", null, "The end points match, but the glue goes everywhere in between."]}
+  explain="When what happens between the end points matters, plan in Cartesian space. Most pick-and-place robots mix both: joint space for big free moves, Cartesian for the last few centimetres."
+/>
+
+---
+
+## Close to a *singularity*
+
+Some places are hard for an arm even when they're inside its reach. At full stretch the arm can't move its hand any further out, however it turns its joints. Folded right back, it can't move the hand inwards. These poses are **singularities**: there's a direction the hand can't go, and the Jacobian from the Inverse kinematics chapter loses an inverse.
+
+Near a singularity, small hand motions in that direction need big joint motions. Here the hand moves straight out along x at a gentle 0.1 m/s, towards full stretch at 1.6 m.
+
+```python run autorun title="Reaching straight out"
+import matplotlib.pyplot as plt
+
+speed, dt = 0.1, 0.01                       # the hand moves at 0.1 m/s, one step every 10 ms
+x = np.linspace(1.0, 1.599, 600)            # 1 mm short of full stretch
+q = np.array([ik_2link(xi, 0.0, L1, L2) for xi in x])
+elbow_speed = np.degrees(np.abs(np.diff(q[:, 1]))) / dt
+
+for target in [1.2, 1.5, 1.59]:
+    i = np.argmin(np.abs(x[:-1] - target))
+    print(f"hand at x = {x[i]:.3f} m: elbow turning at {elbow_speed[i]:5.1f} °/s")
+print(f"last millimetre:      elbow turning at {elbow_speed[-1]:5.1f} °/s")
+
+plt.plot(x[:-1], elbow_speed)
+plt.xlabel("hand position x (m)")
+plt.ylabel("elbow speed (°/s)")
+plt.title("Same hand speed, faster and faster elbow")
+plt.show()
+```
+
+The hand never speeds up, but the elbow goes from about 12°/s to over 170°/s in the last millimetre. The closer the hand gets to full stretch, the faster the elbow has to turn, without limit. A Cartesian planner has to slow the hand down near singularities, or avoid them.
+
+<DeepDive title="Why the speed blows up">
+Hand velocity and joint velocity are linked by the Jacobian: $\dot{\mathbf{x}} = J(\mathbf{q})\,\dot{\mathbf{q}}$, so a Cartesian planner needs $\dot{\mathbf{q}} = J^{-1}\dot{\mathbf{x}}$. For the two-link arm, $\det J = L_1 L_2 \sin\theta_2$, which is zero when the arm is straight ($\theta_2 = 0$) or folded ($\theta_2 = \pm 180°$). As $\det J \to 0$, the inverse blows up along the direction the arm has lost. Here, moving out along the arm, $\dot\theta_2 \propto 1/\sin\theta_2$.
+
+Practical planners check the **manipulability** $\sqrt{\det(JJ^\top)}$ along a Cartesian path and slow down, or reject the path, when it drops. Damped least squares (the iterative IK trick) trades a little accuracy for bounded joint speeds close to singularities.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **path** is where; a **trajectory** is where and when. Motors have top speeds and accelerations, so every move needs a trajectory.
+- A **trapezoidal profile** speeds up, cruises and slows down: $T = d/v + v/a$. Short moves become **triangles**.
+- **Cubic** and **quintic** polynomials start and stop smoothly. The quintic never jumps in acceleration, so it doesn't shake the arm.
+- **Joint-space** moves are simple but the hand curves. **Cartesian** moves keep the hand on a line but need IK at every step and struggle near **singularities**.
+
+</Recap>
+
+Next: how hard the motors must push to hold the arm up at all.
