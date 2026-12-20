@@ -23,6 +23,9 @@ import sys, io, os, base64, warnings, json
 os.environ["MPLBACKEND"] = "AGG"
 warnings.filterwarnings("ignore", message=".*non-interactive.*")
 warnings.filterwarnings("ignore", message=".*FigureCanvasAgg.*")
+# Library deprecation notices (e.g. matplotlib's own, inside Pyodide) mean nothing to a learner.
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=PendingDeprecationWarning)
 
 _learnrobotics_themes = json.loads(r"""${JSON.stringify(THEMES)}""")
 _learnrobotics_styled = None

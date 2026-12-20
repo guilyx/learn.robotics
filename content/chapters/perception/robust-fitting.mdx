@@ -1,0 +1,279 @@
+## Floor or *obstacle*?
+
+A depth camera on a robot gives thousands of points every frame. Most of them are floor. Some are boxes, chair legs, a cat. Before the robot can say what's in its way, it has to know where the floor is. Anything sticking up out of the floor is an obstacle; the floor itself is safe to drive on.
+
+Take one vertical slice of the point cloud, straight ahead of the robot. The floor points lie along a line. So: fit a line.
+
+The standard way is **least squares**: choose the line that makes the total of the squared vertical gaps, between each point and the line, as small as possible. On clean data it works beautifully.
+
+```python run title="Least squares on a clean floor"
+import numpy as np
+
+rng = np.random.default_rng(0)
+floor_x = rng.uniform(0.4, 4.8, 40)        # 40 points, 0.4 to 4.8 m ahead
+floor_y = rng.normal(0, 0.01, 40)          # on the floor (height 0), with 1 cm of noise
+
+m, b = np.polyfit(floor_x, floor_y, 1)     # least-squares line: y = m x + b
+print(f"fitted floor: height {b * 100:+.2f} cm at the robot, tilt {np.degrees(np.arctan(m)):+.2f}°")
+```
+
+A hundredth of a centimetre and six hundredths of a degree: as good as the data allows.
+
+<UnderTheHood title="What np.polyfit does">
+For a line $y = mx + b$ through points $(x_i, y_i)$, least squares minimises
+
+$$
+\sum_i \big(y_i - (m x_i + b)\big)^2
+$$
+
+Setting the derivatives with respect to $m$ and $b$ to zero gives a closed form: $m = \frac{\sum (x_i - \bar x)(y_i - \bar y)}{\sum (x_i - \bar x)^2}$ and $b = \bar y - m \bar x$, where the bars are averages. If the noise is Gaussian (chapter "Noise & the Kalman filter"), this is also the most likely line. That's why it's the default, and why it breaks when the noise isn't Gaussian.
+</UnderTheHood>
+
+---
+
+## Clutter *pulls*
+
+Now put two boxes on the floor. Their points aren't floor, but least squares doesn't know that. Every point pulls on the line, and because the gaps are squared, the far ones pull hardest: a point 50 cm off adds as much to the total as 2,500 points that are each 1 cm off.
+
+Points that don't fit the pattern you're looking for are **outliers**. The ones that do are **inliers**.
+
+<FitShowdown />
+
+Slide the clutter from 0% up to 70%. The least-squares floor lifts off. At 30% clutter it's 15 cm too high 4 m ahead, so a 10 cm step there would disappear into the "floor". The bottom panel stays flat at every setting, and the points it rejects (crimson) are exactly the boxes.
+
+<Quiz
+  question="Why does least squares do so badly with boxes in the data?"
+  options={["It squares the gaps, so the points far from the line dominate the total", "It needs more points to work", "The floor points are too noisy"]}
+  answer={0}
+  feedback={[null, "More points of the same mix give the same wrong answer. The share of clutter is what matters.", "With no clutter the same noise gave a near-perfect fit."]}
+  explain="Squaring makes a 50 cm gap count 2,500 times as much as a 1 cm gap, so a few box points outweigh many floor points."
+/>
+
+---
+
+## Vote, don't *average*
+
+**RANSAC** (random sample consensus) turns the problem around. Instead of fitting all the points at once, it guesses a line from a tiny random sample and asks the rest whether they agree:
+
+1. Pick 2 points at random: the fewest that fix a line.
+2. Draw the line through them.
+3. Count the inliers: points within a small distance of the line (the **threshold**, 4 cm here).
+4. Repeat many times. Keep the line with the most inliers.
+5. Refit with least squares, using only those inliers.
+
+If both random points happen to be floor, nearly the whole floor agrees. If either is clutter, few points agree. Clutter can't outvote the floor, because clutter rarely lines up.
+
+<RansacStepper />
+
+Press Next try a few times. Try 1 includes a box point and only 6 points agree. Try 2 picks two floor points and 24 agree: all the floor there is. Try 6 is worth a look too: two floor points only 27 cm apart, so a little noise tilts the line and only 16 agree. Then press Refit. The 16 points left over are exactly the clutter.
+
+<Analogy title="Asking for directions">
+You're lost and ask a crowd the way to the station. If you average everyone's pointing, one joker pointing backwards drags the answer off. Instead, take one person's direction and count how many others point the same way. Try a few people. The direction most people agree on wins, and the joker is outvoted.
+</Analogy>
+
+<UnderTheHood title="Distances and thresholds">
+This lesson measures the vertical gap to the line, which is fine for a floor that's nearly flat in the slice. General implementations use the perpendicular distance, so steep lines are treated fairly. The threshold should be a little bigger than the noise: about 2 to 3 standard deviations of it. Too small and real floor points are thrown out; too big and low clutter joins the floor. The final refit matters because the winning line passed through only two noisy points; the refit averages over all the inliers.
+</UnderTheHood>
+
+---
+
+## How many *tries*?
+
+Each try works only if both points are inliers. If half the points are floor (an inlier fraction of 0.5), a random pair is all floor with probability 0.5 × 0.5 = 0.25. Most tries are wasted, but you only need one good one.
+
+The chance that N tries in a row all fail is $(1 - w^s)^N$, where w is the inlier fraction and s the sample size (2 for a line). Ask for that to be 1% and solve for N:
+
+$$
+N = \frac{\log(1 - p)}{\log(1 - w^s)} \qquad p = 0.99
+$$
+
+<Predict
+  question="Half of the points are clutter. How many tries does RANSAC need for a 99% chance that at least one of its 2-point samples is all floor?"
+  min={1}
+  max={100}
+  step={1}
+  answer={17}
+  tolerance={5}
+  explain="Each try succeeds with probability 0.25. 0.75 to the power 16 is just over 1%, 0.75 to the power 17 just under: 17 tries."
+/>
+
+```python run title="Tries needed for 99% confidence"
+import numpy as np
+
+def tries_needed(inlier_fraction, sample_size, confidence=0.99):
+    return int(np.ceil(np.log(1 - confidence) / np.log(1 - inlier_fraction ** sample_size)))
+
+for w in [0.9, 0.7, 0.5, 0.3]:
+    print(f"{w:.0%} inliers:   line (2 points) {tries_needed(w, 2):4d} tries   plane (3 points) {tries_needed(w, 3):4d} tries")
+```
+
+Two things to notice. The number doesn't depend on how many points there are, only on the share of inliers. And it climbs steeply as inliers get scarce, especially for bigger samples.
+
+<KeyIdea>
+RANSAC doesn't need most points to be good. It needs *one* clean sample.
+</KeyIdea>
+
+<DeepDive title="Better RANSACs, and other robust fits">
+Plain RANSAC has many refinements. **Adaptive RANSAC** recomputes N as it goes, using the best inlier count so far as its estimate of $w$, and stops early. **MSAC** scores a line by the sum of its (capped) errors instead of a bare count, which separates lines with the same number of inliers. **PROSAC** samples the most promising points first. **LO-RANSAC** refines every new best model on its inliers before carrying on.
+
+There are other routes too. The **Hough transform** lets every point vote for all the lines through it and picks the most-voted line, which also finds several lines at once. **M-estimators** such as the Huber or Tukey loss keep least squares but stop the penalty growing so fast for large gaps, so outliers pull less instead of not at all. RANSAC was introduced by Fischler and Bolles in 1981, for working out where a camera was from points in its image.
+</DeepDive>
+
+---
+
+## RANSAC *in code*
+
+A side slice of depth points is loaded as `scan_x` (metres ahead) and `scan_y` (height): 60 points, 40% of them on two boxes. Write RANSAC for a line.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+def _scan(n=60, clutter=0.4, seed=5):
+    rng = np.random.default_rng(seed)
+    n_out = round(n * clutter)
+    xs = rng.uniform(0.4, 4.8, 400)
+    xs = xs[~(((xs > 1.45) & (xs < 2.05)) | ((xs > 2.95) & (xs < 3.75)))][: n - n_out]
+    floor = np.column_stack([xs, rng.normal(0, 0.01, len(xs))])
+    boxes = [(1.5, 2.0, 0.35), (3.0, 3.7, 0.55)]
+    junk = []
+    for k in range(n_out):
+        x0, x1, h = boxes[k % 2]
+        if k % 3 == 0:   # the front of a box
+            junk.append((x0 + rng.normal(0, 0.01), rng.uniform(0.04, h)))
+        else:            # the top of a box
+            junk.append((rng.uniform(x0, x1), h + rng.normal(0, 0.01)))
+    pts = np.vstack([floor, junk])
+    order = rng.permutation(len(pts))
+    return pts[order, 0], pts[order, 1], (np.arange(len(pts)) < len(floor))[order]
+
+scan_x, scan_y, scan_is_floor = _scan()
+```
+
+```python exercise title="ransac_line(x, y, iters=100, threshold=0.04, seed=0)" hint="Inside the loop: skip the pair if x[i] == x[j]. Then m = (y[j] - y[i]) / (x[j] - x[i]) and b = y[i] - m * x[i]. inliers = np.abs(y - (m * x + b)) < threshold. If best_inliers is None or inliers.sum() > best_inliers.sum(), keep it. After the loop: m, b = np.polyfit(x[best_inliers], y[best_inliers], 1)."
+import numpy as np
+
+def ransac_line(x, y, iters=100, threshold=0.04, seed=0):
+    rng = np.random.default_rng(seed)
+    best_inliers = None
+    for _ in range(iters):
+        i, j = rng.choice(len(x), 2, replace=False)
+        # 1. skip the pair if x[i] == x[j] (no line y = m x + b fits a vertical pair)
+        # 2. the line through the two points: slope m, intercept b
+        # 3. inliers: a boolean array, True where |y - (m x + b)| < threshold
+        # 4. keep it if it has more inliers than the best so far
+        ...
+    # 5. refit on the best inliers with np.polyfit, then return m, b, best_inliers
+    ...
+```
+
+```python tests
+import numpy as np
+_x = np.array([0, 1, 2, 3, 4, 5, 6, 7, 2.5, 5.5], dtype=float)
+_y = 0.5 * _x + 1
+_y[8], _y[9] = 4.0, -2.0                      # two outliers
+_m, _b, _in = ransac_line(_x, _y, iters=50, threshold=0.1, seed=1)
+assert abs(_m - 0.5) < 1e-6 and abs(_b - 1) < 1e-6, f"8 points lie exactly on y = 0.5x + 1; expected m = 0.5, b = 1 but got m = {_m:.3f}, b = {_b:.3f}"
+assert list(np.asarray(_in, dtype=bool)) == [True] * 8 + [False, False], "the two outliers (the last two points) should be the only points marked False"
+_m, _b, _in = ransac_line(scan_x, scan_y)
+assert abs(_m) < 0.01 and abs(_b) < 0.02, f"the floor is flat at height 0, but your line is y = {_m:.3f} x + {_b:.3f}"
+assert 33 <= np.sum(_in) <= 38, f"36 of the 60 points are floor; you marked {np.sum(_in)} as inliers"
+assert np.mean(np.asarray(_in) == scan_is_floor) > 0.95, "your inliers should be (almost exactly) the floor points"
+```
+
+```python solution
+import numpy as np
+
+def ransac_line(x, y, iters=100, threshold=0.04, seed=0):
+    rng = np.random.default_rng(seed)
+    best_inliers = None
+    for _ in range(iters):
+        i, j = rng.choice(len(x), 2, replace=False)
+        if x[i] == x[j]:
+            continue
+        m = (y[j] - y[i]) / (x[j] - x[i])
+        b = y[i] - m * x[i]
+        inliers = np.abs(y - (m * x + b)) < threshold
+        if best_inliers is None or inliers.sum() > best_inliers.sum():
+            best_inliers = inliers
+    m, b = np.polyfit(x[best_inliers], y[best_inliers], 1)
+    return m, b, best_inliers
+```
+
+```python run title="Least squares vs. your RANSAC"
+m_ls, b_ls = np.polyfit(scan_x, scan_y, 1)
+m_r, b_r, inl = ransac_line(scan_x, scan_y)
+xs = np.array([0.4, 4.8])
+plt.scatter(scan_x[inl], scan_y[inl], s=16, label="inliers (floor)")
+plt.scatter(scan_x[~inl], scan_y[~inl], s=16, label="outliers (boxes)")
+plt.plot(xs, m_ls * xs + b_ls, label="least squares")
+plt.plot(xs, m_r * xs + b_r, label="RANSAC")
+plt.gca().set_aspect("equal")
+plt.xlabel("ahead (m)")
+plt.ylabel("height (m)")
+plt.legend(fontsize=8)
+plt.show()
+print(f"4 m ahead: least squares says {(m_ls * 4 + b_ls) * 100:.1f} cm, RANSAC says {(m_r * 4 + b_r) * 100:.1f} cm")
+```
+
+---
+
+## From lines to *planes*
+
+The real floor is a plane, not a line. The recipe is the same, one size up:
+
+- sample **3** points: the fewest that fix a plane,
+- find the plane through them,
+- count the points within the threshold of it, keep the best, refit.
+
+A plane is described by its **normal** n, a unit arrow standing straight out of it, and a number d. A point p is on the plane when n · p + d = 0, and |n · p + d| is its distance from the plane. Through three points p1, p2, p3 the normal is the **cross product** of two edges, (p2 − p1) × (p3 − p1), scaled to length 1, and d = −n · p1.
+
+```python run title="RANSAC for a floor plane"
+rng = np.random.default_rng(2)
+floor = np.column_stack([rng.uniform(0.5, 4, 1500), rng.uniform(-1.5, 1.5, 1500), rng.normal(0, 0.01, 1500)])
+top = np.column_stack([rng.uniform(1.5, 2.0, 300), rng.uniform(-0.3, 0.3, 300), 0.4 + rng.normal(0, 0.01, 300)])
+face = np.column_stack([1.5 + rng.normal(0, 0.01, 200), rng.uniform(-0.3, 0.3, 200), rng.uniform(0.05, 0.4, 200)])
+cloud = np.vstack([floor, top, face])         # 2000 points: x ahead, y left, z up
+
+best_n, best_d, best_count = None, None, 0
+for _ in range(50):
+    p1, p2, p3 = cloud[rng.choice(len(cloud), 3, replace=False)]
+    n = np.cross(p2 - p1, p3 - p1)
+    if np.linalg.norm(n) < 1e-9:              # the three points were in a line
+        continue
+    n = n / np.linalg.norm(n)
+    d = -n @ p1
+    count = np.sum(np.abs(cloud @ n + d) < 0.03)
+    if count > best_count:
+        best_n, best_d, best_count = n, d, count
+
+if best_n[2] < 0:                             # make the normal point up
+    best_n, best_d = -best_n, -best_d
+print("floor normal:", best_n.round(3), "  d =", round(best_d, 3))
+print(best_count, "of", len(cloud), "points are on the floor")
+```
+
+The normal comes out within a few thousandths of (0, 0, 1): straight up. Once you have the plane, n · p + d is every point's **height above the floor**, and anything more than a few centimetres up is an obstacle. That's the heart of this chapter's project.
+
+<Quiz
+  question="Why does plane RANSAC sample 3 points instead of 2?"
+  options={["Two points fix a line, and a plane can still spin around that line", "Planes are noisier than lines", "Three points make it run faster"]}
+  answer={0}
+  feedback={[null, "Noise has nothing to do with it. It's about how many points pin a plane down.", "Bigger samples need more tries (35 instead of 17 at 50% inliers), so it's slower."]}
+  explain="A plane needs three points that aren't in a line. Any two points leave it free to rotate like a door on its hinge."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Least squares** fits all points at once. Squared gaps let a few **outliers** drag it far off.
+- **RANSAC** fits a tiny random sample, counts the **inliers** within a threshold, keeps the best guess and refits on its inliers.
+- Tries needed: $N = \log(1-p) / \log(1-w^s)$. It depends on the inlier share, not the number of points.
+- A **plane** needs 3 points. Its normal is a cross product, and n · p + d is each point's height above it.
+
+</Recap>
+
+Next: telling a chair from a person, with a learned object detector.

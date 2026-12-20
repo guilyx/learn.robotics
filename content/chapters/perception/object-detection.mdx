@@ -1,0 +1,237 @@
+## Boxes, labels, *scores*
+
+Geometry tells a robot that something is in the way. It doesn't say what. A delivery robot should treat a person differently from a cardboard box: slow down and keep its distance from one, maybe nudge the other aside.
+
+An **object detector** looks at an image and returns a list of **detections**. Each one has:
+
+- a **bounding box**: a rectangle around the object, in pixels, usually written (x0, y0, x1, y1) for its top-left and bottom-right corners,
+- a **class label**: what it thinks the object is, from a fixed list it was trained on ("person", "chair", ...),
+- a **confidence** score between 0 and 1: how sure it is.
+
+Detectors are neural networks trained on many thousands of photos that people have labelled by hand (you'll meet learning properly in "Robots that learn"). To the rest of the robot, a detector is a sensor: an image goes in, a list of measurements comes out.
+
+```python run title="What a detector returns"
+detections = [
+    {"box": (150, 78, 208, 286), "label": "person", "score": 0.93},
+    {"box": (428, 208, 530, 296), "label": "box", "score": 0.88},
+    {"box": (44, 40, 108, 132), "label": "person", "score": 0.52},
+]
+for d in detections:
+    x0, y0, x1, y1 = d["box"]
+    print(f"{d['label']:>7} {d['score']:.2f}   {x1 - x0} x {y1 - y0} px, centred at ({(x0 + x1) / 2:.0f}, {(y0 + y1) / 2:.0f})")
+```
+
+<UnderTheHood title="Inside a detector">
+A convolutional network turns the image into a coarse grid of feature vectors, each describing a patch of the image. Small output layers then predict, for each grid cell (often for several preset box shapes per cell, called **anchors**): is there an object here, which class, and how should the box be shifted and stretched to fit it.
+
+**One-stage** detectors, such as the YOLO family and SSD, do all of this in one pass and are fast enough to run many times a second on a robot's computer. **Two-stage** detectors, such as Faster R-CNN, first propose regions likely to hold an object, then classify and refine each one. Both kinds produce many overlapping candidates for each object, which is why the rest of this lesson matters.
+</UnderTheHood>
+
+<DeepDive title="Beyond boxes">
+**DETR** (2020) uses a transformer to predict a fixed-size set of detections directly, and is trained so that each object gets exactly one box. It doesn't need the clean-up step you'll write below. **Instance segmentation** models such as Mask R-CNN return a pixel mask for each object instead of a box, which fits odd shapes (a chair, an arm) far better. **Open-vocabulary** detectors take a text prompt ("a red mug") and match image regions against it, so the list of classes isn't fixed at training time.
+
+All of them are only as good as their training data. A detector trained on street photos taken at head height can do badly on a warehouse floor seen from 30 cm up. Robotics teams usually fine-tune on images from their own robots.
+</DeepDive>
+
+---
+
+## Where to draw the *line*
+
+The detector reports everything it suspects, each with a score. The robot keeps only detections above a **confidence threshold**. Where you set it is a trade-off:
+
+- Set it high and what's left is nearly always right, but some real objects are dropped.
+- Set it low and you catch every object, along with some things that aren't there.
+
+The two sides have names. **Precision**: of the detections you kept, how many are real. **Recall**: of the real objects, how many you kept.
+
+<DetectorScene showNms={false} />
+
+It starts at 0.50: three of the four objects, plus one false alarm, a poster of a person. Raise the threshold to 0.55 and the false alarm goes, but the plant, scored only 0.41, is still missing. Lower it to 0.40 to get the plant back, and the poster returns. No threshold here finds all four with no false alarm.
+
+<Quiz
+  question="A robot drives along a busy hospital corridor. Missing a person could hurt someone; a false alarm only makes it slow down for nothing. Which way should its threshold lean?"
+  options={["Lower: higher recall, more false alarms", "Higher: higher precision, more missed people", "It makes no difference"]}
+  answer={0}
+  feedback={[null, "That trades a harmless slow-down for a risk of hitting someone. The costs aren't equal.", "It changes which mistakes the robot makes, and those mistakes have very different costs."]}
+  explain="Choose the threshold by the cost of each mistake. Here a miss is far worse than a false alarm, so accept more false alarms to miss fewer people."
+/>
+
+---
+
+## Measuring *overlap*
+
+To compare two boxes, detectors use **intersection over union** (**IoU**): the area the boxes share, divided by the area they cover together.
+
+$$
+\text{IoU} = \frac{\text{area of overlap}}{\text{area of union}}
+$$
+
+IoU is 1 for identical boxes and 0 for boxes that don't touch.
+
+<Predict
+  question="Two identical square boxes overlap by exactly half their width. What is their IoU?"
+  min={0}
+  max={1}
+  step={0.01}
+  answer={0.33}
+  tolerance={0.05}
+  explain="The overlap is half a box. Together they cover one and a half boxes. 0.5 ÷ 1.5 = 0.33. Most people guess 0.5."
+/>
+
+<IouBoxes />
+
+Drag the detection over the true box. IoU stays low until the boxes nearly coincide: it only passes 0.5 when they share most of their area.
+
+```python exercise title="iou(box_a, box_b)" hint="The overlap's left edge is max(a[0], b[0]) and its right edge min(a[2], b[2]); top and bottom work the same with indices 1 and 3. If right <= left or bottom <= top, the overlap is 0. Union = area_a + area_b - overlap."
+def iou(box_a, box_b):
+    # boxes are (x0, y0, x1, y1): top-left and bottom-right corners, in pixels
+    ...
+```
+
+```python tests
+assert abs(iou((0, 0, 10, 10), (0, 0, 10, 10)) - 1.0) < 1e-9, "a box compared with itself should give IoU = 1"
+assert abs(iou((0, 0, 10, 10), (5, 0, 15, 10)) - 1 / 3) < 1e-9, "boxes overlapping by half their width should give 1/3"
+assert iou((0, 0, 10, 10), (20, 20, 30, 30)) == 0, "boxes that don't touch should give 0"
+assert iou((0, 0, 10, 10), (10, 0, 20, 10)) == 0, "boxes that only share an edge have no overlap: 0"
+assert abs(iou((0, 0, 10, 10), (2, 2, 7, 7)) - 0.25) < 1e-9, "a 5 x 5 box inside a 10 x 10 box: 25 / 100 = 0.25"
+assert abs(iou((150, 78, 208, 286), (142, 70, 214, 280)) - 11716 / 15468) < 1e-9, "two of the detector's boxes on the person should give about 0.757"
+```
+
+```python solution
+def iou(box_a, box_b):
+    left = max(box_a[0], box_b[0])
+    top = max(box_a[1], box_b[1])
+    right = min(box_a[2], box_b[2])
+    bottom = min(box_a[3], box_b[3])
+    overlap = max(0, right - left) * max(0, bottom - top)
+    area_a = (box_a[2] - box_a[0]) * (box_a[3] - box_a[1])
+    area_b = (box_b[2] - box_b[0]) * (box_b[3] - box_b[1])
+    return overlap / (area_a + area_b - overlap)
+```
+
+<UnderTheHood title="IoU as a grade">
+IoU is also how detectors are graded. A detection counts as correct if it has the right label and an IoU above 0.5 with a box drawn by a person. That was the rule of the PASCAL VOC benchmark, and the readouts in this lesson's scene use the same idea. The COCO benchmark is stricter: it averages the score over IoU thresholds from 0.5 to 0.95, so boxes have to fit tightly to score well.
+</UnderTheHood>
+
+---
+
+## One object, one *box*
+
+A detector usually fires several boxes on the same object, each a little shifted, each with its own score. Three boxes on one person would look like three people. **Non-maximum suppression** (NMS) cleans this up:
+
+1. Sort the detections by score, highest first.
+2. Keep the top one.
+3. Throw away every remaining detection of the same class that overlaps it with IoU above 0.5.
+4. Move on to the next detection that's still left, and repeat.
+
+<DetectorScene nms="off" />
+
+With NMS off, the 0.50 threshold leaves eight boxes for three objects (and the poster): two extra boxes on the person, one each on the chair and the box. Switch NMS on: the duplicates turn crimson and drop out, and the best box on each object stays. Now lower the threshold to 0.30. A box around just the person's top half survives NMS, because it overlaps the best box with an IoU of only 0.46. NMS is a rule of thumb, not magic.
+
+```python exercise title="nms(boxes, scores, iou_threshold=0.5)" hint="order = sorted(range(len(scores)), key=lambda i: -scores[i]). Walk through order, and keep index i only if iou(boxes[i], boxes[k]) <= iou_threshold for every k already in your keep list. Use the iou you just wrote."
+def nms(boxes, scores, iou_threshold=0.5):
+    # boxes: list of (x0, y0, x1, y1); scores: list of confidences. All one class.
+    # Return the indices of the boxes to keep, most confident first.
+    ...
+```
+
+```python tests
+_boxes = [(150, 78, 208, 286), (142, 70, 214, 280), (156, 96, 222, 296), (44, 40, 108, 132), (150, 76, 210, 176)]
+_scores = [0.93, 0.86, 0.62, 0.52, 0.34]
+assert list(nms(_boxes, _scores)) == [0, 3, 4], f"expected [0, 3, 4]: boxes 1 and 2 overlap box 0 too much; got {list(nms(_boxes, _scores))}"
+assert list(nms(_boxes, _scores, iou_threshold=0.4)) == [0, 3], "with a stricter 0.4 threshold, box 4 (IoU 0.46 with box 0) should go too"
+assert list(nms(_boxes[::-1], _scores[::-1])) == [4, 1, 0], "sort by score yourself: the input won't always come sorted"
+assert list(nms([], [])) == [], "no boxes in, no boxes out"
+assert list(nms([(0, 0, 10, 10)], [0.3])) == [0], "a single box should always be kept"
+```
+
+```python solution
+def nms(boxes, scores, iou_threshold=0.5):
+    order = sorted(range(len(scores)), key=lambda i: -scores[i])
+    keep = []
+    for i in order:
+        if all(iou(boxes[i], boxes[k]) <= iou_threshold for k in keep):
+            keep.append(i)
+    return keep
+```
+
+---
+
+## Detections are *measurements*
+
+A detector looks at each frame on its own. Run it on video and the boxes jitter by a few pixels, flicker out when an object is half hidden, and now and then a false alarm appears for a single frame. To the robot, a detection is a measurement like any other: noisy, and sometimes wrong.
+
+So robots **track** objects over time. Every frame:
+
+1. **Associate**: match each new detection to an object already being tracked, usually the one whose predicted box overlaps it most (IoU again).
+2. **Update**: correct that object's estimate with the new measurement, the way the Kalman filter does in "Noise & the Kalman filter".
+3. **Start and stop**: a detection that matches nothing starts a new track, but the track is only trusted once it's been seen a few frames running. A track that goes unseen for too long is dropped.
+
+A one-frame false alarm never becomes trusted. A person who steps behind a pillar keeps their track while the filter predicts where they've gone.
+
+<Quiz
+  question="A person walks behind a pillar, and the detector loses them for 15 frames. What does a good tracker do?"
+  options={["Deletes their track at once, and starts a new one when they reappear", "Keeps predicting where they are for a while, and matches them up again when they reappear", "Stops the robot until the person is detected again"]}
+  answer={1}
+  feedback={["Then the robot forgets the person every time they're hidden, and can't tell it's the same person afterwards.", null, "A robot that froze whenever anyone was briefly hidden would never get anywhere."]}
+  explain="The track's estimate keeps moving with its predicted velocity. When the person comes out, the new detection overlaps the predicted box and joins the same track."
+/>
+
+<UnderTheHood title="SORT: a tracker in one paragraph">
+**SORT** (Simple Online and Realtime Tracking, 2016) is exactly this recipe. Each track is a Kalman filter on the box's centre, size and velocity. Each frame it predicts every track's box, builds a table of IoU between predicted boxes and new detections, and finds the best one-to-one matching with the Hungarian algorithm. Later trackers such as DeepSORT add an appearance descriptor from a second network, so two people who cross paths don't swap identities.
+</UnderTheHood>
+
+---
+
+## From box to *position*
+
+A box says where something is in the image. To steer around it, the robot needs to know where it is in the world. With a depth camera, that's two lessons you already have:
+
+1. Take the depths inside the box, and use the **median**, not the mean: a box around a person also covers bits of the wall behind them.
+2. Back-project the box's centre pixel at that depth, as in "Seeing depth".
+3. Move the point from the camera frame into the robot frame, as in "How a camera sees".
+
+```python run title="Where is the person?"
+import numpy as np
+
+f, cx, cy = 300.0, 280.0, 160.0                   # a 560 x 320 depth camera
+rng = np.random.default_rng(1)
+depth = np.full((320, 560), 4.5)                  # the far wall
+vv, uu = np.mgrid[0:320, 0:560]
+person = ((uu - 179) / 24) ** 2 + ((vv - 182) / 104) ** 2 < 1    # a person-ish blob
+depth[person] = 2.0
+depth += rng.normal(0, 0.02, depth.shape)         # 2 cm of noise
+
+x0, y0, x1, y1 = 150, 78, 208, 286                # the detector's box
+patch = depth[y0:y1, x0:x1]
+print(f"mean depth in the box:   {patch.mean():.2f} m  (dragged back by the wall)")
+print(f"median depth in the box: {np.median(patch):.2f} m")
+
+u, v, Z = (x0 + x1) / 2, (y0 + y1) / 2, np.median(patch)
+p_cam = np.array([(u - cx) * Z / f, (v - cy) * Z / f, Z])
+R = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], dtype=float)   # camera axes in the robot frame
+p_robot = R @ p_cam + np.array([0.0, 0.0, 0.8])                   # a level camera, 0.8 m up
+print("the person, in the robot frame:", p_robot.round(2), "m")
+print(f"{np.hypot(p_robot[0], p_robot[1]):.2f} m away, {np.degrees(np.arctan2(p_robot[1], p_robot[0])):.0f}° to the left")
+```
+
+About a third of the box is wall, so the mean is pulled almost 0.9 m too far. The median ignores it. Now the robot has what it needs: a person, 2.1 m away, 19° to its left.
+
+<KeyIdea>
+A detection is a *measurement*: noisy, sometimes wrong, and only in pixels until you add depth.
+</KeyIdea>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- An **object detector** returns **bounding boxes**, **class labels** and **confidence** scores.
+- The **threshold** trades **precision** (few false alarms) against **recall** (few misses). Choose it by the cost of each mistake.
+- **IoU** = overlap ÷ union. **NMS** keeps the best box and drops same-class boxes overlapping it by more than 0.5.
+- Detections are noisy measurements. Robots **track** them over frames and use depth to place them in 3D.
+
+</Recap>
+
+Next: the project. You'll turn a raw depth image into a map of the obstacles in front of a robot.

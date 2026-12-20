@@ -138,6 +138,7 @@ def mse(y, y_hat):
 Rules:
 
 - `tests` and `solution` must come right after their `exercise`, in that order.
+- No backticks inside an exercise's `hint="…"` or `title="…"`: they end the fence's info string and the cell stops being parsed as code (you get a confusing "Unexpected character `=`" compile error). Write code in hints as plain text.
 - Every exercise has tests **and** a solution. Every assert has a friendly message that says what was expected.
 - Learners can reveal the solution after two failed tries; passing or revealing unlocks Continue.
 - Keep cells fast (under ~2 seconds in a browser). Seed any randomness (`np.random.default_rng(0)`, `random.Random(7)`).

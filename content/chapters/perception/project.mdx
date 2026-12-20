@@ -1,0 +1,415 @@
+## Project: Spot the *obstacles*
+
+<Brief
+  goal="Turn one depth image from a robot's camera into a map of the obstacles in front of it, and find the nearest one."
+  time="30 min"
+  skills={["Back-projection", "3D transforms", "RANSAC plane fitting", "Occupancy grids"]}
+>
+
+A small robot carries a depth camera 0.5 m above the floor and 0.2 m ahead of its centre, tilted down by 20° (so its drawings say) to watch the floor. In front of it stand a pole and two boxes. You'll take one 80 × 60 depth image and work out what's floor, what's in the way, and how far it is to the nearest obstacle.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Everything you need is loaded: the depth image `DEPTH`, the intrinsics `F`, `CX`, `CY`, and the mounting numbers `CAM_HEIGHT`, `CAM_FORWARD` and `CAM_TILT` (in radians).
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+W, H = 80, 60                  # depth image size, pixels
+F = 60.0                       # focal length, pixels
+CX, CY = 39.5, 29.5            # principal point
+CAM_HEIGHT = 0.5               # lens height above the floor, m
+CAM_FORWARD = 0.2              # lens distance ahead of the robot's centre, m
+CAM_TILT = np.radians(20)      # tilt down, according to the robot's drawings
+MAX_RANGE = 5.0                # the camera reports 0 where it sees nothing within 5 m
+
+_BOXES = [  # x0, x1, y0, y1, z0, z1 in the robot frame (m): x ahead, y left, z up
+    (1.20, 1.30, -0.25, -0.15, 0.0, 1.00),   # a pole
+    (1.80, 2.20, 0.30, 0.80, 0.0, 0.40),     # a low box
+    (2.60, 3.10, -1.20, -0.70, 0.0, 0.60),   # a taller box
+]
+
+def _rot(tilt):
+    s, c = np.sin(tilt), np.cos(tilt)
+    return np.array([[0.0, -s, c], [-1.0, 0.0, 0.0], [0.0, -c, -s]])
+
+def _render(seed=8):
+    rng = np.random.default_rng(seed)
+    R = _rot(np.radians(22))                 # the real tilt: the bracket is bent
+    u, v = np.meshgrid(np.arange(W), np.arange(H))
+    d = np.stack([(u - CX) / F, (v - CY) / F, np.ones((H, W))], axis=-1) @ R.T
+    o = np.array([CAM_FORWARD, 0.0, CAM_HEIGHT])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = np.where(d[..., 2] < 0, -o[2] / d[..., 2], np.inf)        # the floor
+        for box in _BOXES:                                              # each box (slab test)
+            lo = np.full((H, W), -np.inf)
+            hi = np.full((H, W), np.inf)
+            for k in range(3):
+                ta = (box[2 * k] - o[k]) / d[..., k]
+                tb = (box[2 * k + 1] - o[k]) / d[..., k]
+                lo = np.maximum(lo, np.minimum(ta, tb))
+                hi = np.minimum(hi, np.maximum(ta, tb))
+            t = np.where((hi >= lo) & (lo > 0) & (lo < t), lo, t)
+    valid = np.isfinite(t) & (t <= MAX_RANGE)
+    z = np.where(valid, t, 0.0)
+    z = z + valid * rng.normal(0, 1, t.shape) * (0.002 + 0.0025 * z ** 2)   # noise grows with distance squared
+    return np.round(z, 4)
+
+DEPTH = _render()
+
+_n_cam = _rot(np.radians(22)).T @ np.array([0.0, 0.0, 1.0])
+_TRUE_N = _rot(CAM_TILT) @ _n_cam
+_TRUE_D = -_TRUE_N @ (_rot(CAM_TILT) @ (_rot(np.radians(22)).T @ -np.array([CAM_FORWARD, 0.0, CAM_HEIGHT])) + np.array([CAM_FORWARD, 0.0, CAM_HEIGHT]))
+```
+
+---
+
+<Milestone n={1} title="Meet the depth image" />
+
+Start by looking at what the camera gives you. Each pixel holds a depth Z in metres; 0 means no reading.
+
+```python run autorun title="The depth image"
+print("shape (rows, columns):", DEPTH.shape)
+print("pixels with no reading:", np.sum(DEPTH == 0))
+print(f"nearest reading {DEPTH[DEPTH > 0].min():.2f} m, farthest {DEPTH.max():.2f} m")
+
+plt.imshow(np.where(DEPTH > 0, DEPTH, np.nan))
+plt.colorbar(label="depth (m)")
+plt.title("What the robot's camera sees")
+plt.show()
+```
+
+The bottom rows see the floor just in front of the robot, about 0.6 m from the camera. Higher rows see the floor further off, until the top rows look out over it towards the horizon, beyond 5 m: those are the 667 pixels with no reading. The narrow strip just right of the centre is the pole. The low box is on the left and the taller one on the right; its top is above the camera, so it runs off the top of the image.
+
+---
+
+<Milestone n={2} title="Pixels to points" />
+
+Back-project every valid pixel into a 3D point in the camera frame, exactly as in "Seeing depth": $X = (u - c_x)Z/f$, $Y = (v - c_y)Z/f$. Skip the zeros.
+
+```python exercise title="backproject(depth, f, cx, cy)" hint="v, u = np.nonzero(depth) gives the row and column of every pixel that isn't 0. Then z = depth[v, u], x = (u - cx) * z / f, y = (v - cy) * z / f. Return np.column_stack([x, y, z])."
+def backproject(depth, f, cx, cy):
+    # Return an (N, 3) array of camera-frame points (X, Y, Z), one per pixel with depth > 0.
+    ...
+```
+
+```python tests
+_d = np.array([[0.0, 2.0, 0.0],
+               [1.0, 0.0, 4.0]])
+_p = np.asarray(backproject(_d, 2.0, 1.0, 0.5))
+assert _p.shape == (3, 3), f"three valid pixels should give three points, shape (3, 3), but got {_p.shape}"
+_want = np.array([[0.0, -0.5, 2.0], [-0.5, 0.25, 1.0], [2.0, 1.0, 4.0]])
+assert np.allclose(_p[np.lexsort(_p.T)], _want[np.lexsort(_want.T)]), "the points should be (0, -0.5, 2), (-0.5, 0.25, 1) and (2, 1, 4)"
+_c = np.asarray(backproject(DEPTH, F, CX, CY))
+assert len(_c) == np.count_nonzero(DEPTH), f"you should get one point per non-zero pixel: {np.count_nonzero(DEPTH)}"
+assert np.all(_c[:, 2] > 0), "no point should have Z = 0: skip the pixels with no reading"
+```
+
+```python solution
+def backproject(depth, f, cx, cy):
+    v, u = np.nonzero(depth)
+    z = depth[v, u]
+    x = (u - cx) * z / f
+    y = (v - cy) * z / f
+    return np.column_stack([x, y, z])
+```
+
+```python run title="The camera's point cloud"
+points_cam = backproject(DEPTH, F, CX, CY)
+print(points_cam.shape[0], "points")
+```
+
+---
+
+<Milestone n={3} title="Into the robot frame" />
+
+The points are in the camera frame (z out of the lens, x right, y down), and the camera is tilted. The robot wants them in its own frame: x ahead, y to the left, z up, with the origin on the floor under its centre.
+
+As in "How a camera sees", build R from the camera's three axes written in the robot frame. With the camera tilted down by an angle α:
+
+- camera x (right in the image) is the robot's right: (0, −1, 0),
+- camera y (down in the image) points down and a little back: (−sin α, 0, −cos α),
+- camera z (the way it looks) points ahead and a little down: (cos α, 0, −sin α).
+
+Those are the columns of R. The shift t is where the lens sits: (CAM_FORWARD, 0, CAM_HEIGHT). Each point becomes R p + t; for a whole (N, 3) array of points in rows, that's `points @ R.T + t`.
+
+```python exercise title="camera_to_robot(points, tilt, height, forward)" hint="s, c = np.sin(tilt), np.cos(tilt). R = np.array([[0, -s, c], [-1, 0, 0], [0, -c, -s]]): read down each column and you get the three axes above. t = np.array([forward, 0, height]). Return points @ R.T + t."
+def camera_to_robot(points, tilt, height, forward):
+    # points: (N, 3) camera-frame points. tilt in radians (down is positive).
+    # Return the (N, 3) points in the robot frame.
+    ...
+```
+
+```python tests
+_r = np.asarray(camera_to_robot(np.array([[0.0, 0.0, 2.0]]), 0.0, 0.5, 0.2))
+assert _r.shape == (1, 3), "one point in should give one point out, shape (1, 3)"
+assert np.allclose(_r, [[2.2, 0.0, 0.5]]), "a level camera: 2 m straight out of the lens is 2.2 m ahead of the robot's centre, at lens height 0.5 m"
+assert np.allclose(camera_to_robot(np.array([[1.0, 0.0, 0.0]]), 0.0, 0.5, 0.2), [[0.2, -1.0, 0.5]]), "camera +x (image right) should be robot -y (the robot's right)"
+assert np.allclose(camera_to_robot(np.array([[0.0, 1.0, 0.0]]), 0.0, 0.5, 0.2), [[0.2, 0.0, -0.5]]), "camera +y (image down) should be robot -z (down)"
+assert np.allclose(camera_to_robot(np.array([[0.0, 0.0, 1.0]]), np.radians(20), 0.5, 0.2), [[0.2 + np.cos(np.radians(20)), 0.0, 0.5 - np.sin(np.radians(20))]]), "tilted down 20°, the centre ray should go ahead by cos 20° and down by sin 20°"
+assert np.allclose(camera_to_robot(np.array([[0.0, 0.0, 0.5]]), np.radians(90), 0.5, 0.2), [[0.2, 0.0, 0.0]]), "tilted 90° the camera looks straight down: 0.5 m out of the lens is the floor"
+```
+
+```python solution
+def camera_to_robot(points, tilt, height, forward):
+    s, c = np.sin(tilt), np.cos(tilt)
+    R = np.array([[0.0, -s, c],
+                  [-1.0, 0.0, 0.0],
+                  [0.0, -c, -s]])
+    t = np.array([forward, 0.0, height])
+    return points @ R.T + t
+```
+
+```python run title="The cloud from the side"
+points = camera_to_robot(points_cam, CAM_TILT, CAM_HEIGHT, CAM_FORWARD)
+plt.scatter(points[:, 0], points[:, 2], s=2)
+plt.xlabel("ahead (m)")
+plt.ylabel("height (m)")
+plt.title("Robot frame, seen from the side")
+plt.show()
+far = points[(points[:, 0] > 4) & (points[:, 2] < 0.3)]
+print(f"floor points more than 4 m ahead sit at a height of {far[:, 2].mean() * 100:.0f} cm on average")
+```
+
+The pole and the boxes stand up out of the floor. But look at the floor itself: it rises as it goes away, and 4 m out it's well above zero. The floor in the building is flat. Something else is off.
+
+---
+
+<Milestone n={4} title="Find the floor" />
+
+Never trust z = 0 to be the floor. Robots bounce, brackets bend, and floors have slopes. Fit the floor plane to the data instead, with RANSAC from "Finding the floor": sample 3 points, take the plane through them, count the points within `threshold` of it, keep the best.
+
+Return the plane as a unit normal n **pointing up** (n[2] > 0) and a number d, so that n · p + d is a point's height above the floor, plus the boolean inlier mask.
+
+```python exercise title="fit_floor(points, iters=200, threshold=0.02, seed=0)" hint="In the loop: p1, p2, p3 = points[rng.choice(len(points), 3, replace=False)]. n = np.cross(p2 - p1, p3 - p1); skip if np.linalg.norm(n) < 1e-9; n = n / np.linalg.norm(n); if n[2] < 0, flip it: n = -n. d = -n @ p1. inliers = np.abs(points @ n + d) < threshold. Keep the n, d and inliers with the most inliers."
+def fit_floor(points, iters=200, threshold=0.02, seed=0):
+    rng = np.random.default_rng(seed)
+    best_n, best_d, best_inliers = None, None, None
+    for _ in range(iters):
+        # sample 3 points, make a unit normal pointing up, count the inliers, keep the best
+        ...
+    return best_n, best_d, best_inliers
+```
+
+```python tests
+_pts = camera_to_robot(backproject(DEPTH, F, CX, CY), CAM_TILT, CAM_HEIGHT, CAM_FORWARD)
+_n, _dd, _in = fit_floor(_pts)
+_n = np.asarray(_n, dtype=float)
+assert _n.shape == (3,), "the normal should be a 3-vector"
+assert abs(np.linalg.norm(_n) - 1) < 1e-6, "the normal should have length 1 (divide by np.linalg.norm)"
+assert _n[2] > 0, "the normal should point up: flip it (and d) if n[2] < 0"
+_angle = np.degrees(np.arccos(np.clip(_n @ _TRUE_N, -1, 1)))
+assert _angle < 1.0, f"your floor plane is {_angle:.1f}° away from the real floor"
+assert abs(_dd - _TRUE_D) < 0.02, f"d should be close to {_TRUE_D:.3f}, got {_dd:.3f}"
+assert np.sum(_in) > 3000, f"most of the points are floor, but only {np.sum(_in)} were inliers"
+```
+
+```python solution
+def fit_floor(points, iters=200, threshold=0.02, seed=0):
+    rng = np.random.default_rng(seed)
+    best_n, best_d, best_inliers = None, None, None
+    for _ in range(iters):
+        p1, p2, p3 = points[rng.choice(len(points), 3, replace=False)]
+        n = np.cross(p2 - p1, p3 - p1)
+        norm = np.linalg.norm(n)
+        if norm < 1e-9:
+            continue
+        n = n / norm
+        if n[2] < 0:
+            n = -n
+        d = -n @ p1
+        inliers = np.abs(points @ n + d) < threshold
+        if best_inliers is None or inliers.sum() > best_inliers.sum():
+            best_n, best_d, best_inliers = n, d, inliers
+    return best_n, best_d, best_inliers
+```
+
+```python run title="What the floor says"
+normal, d, floor_mask = fit_floor(points)
+print("floor normal:", np.round(normal, 3), "  d =", round(float(d), 3))
+print(floor_mask.sum(), "of", len(points), "points are floor")
+print(f"the floor looks tilted by {np.degrees(np.arccos(normal[2])):.1f}°")
+```
+
+The floor looks tilted by about 2°. The floor isn't, so the camera must be: it points about 2° further down than the drawings say (a bent bracket, a heavy battery, a bump). Fitting the floor makes the rest of the pipeline immune to that.
+
+---
+
+<Milestone n={5} title="What sticks up" />
+
+With the floor plane, n · p + d is each point's height above the floor. Anything more than `min_height` above it is an obstacle.
+
+```python exercise title="find_obstacles(points, normal, d, min_height=0.05)" hint="height = points @ normal + d. Return height > min_height."
+def find_obstacles(points, normal, d, min_height=0.05):
+    # Return a boolean array: True for points more than min_height above the floor plane.
+    ...
+```
+
+```python tests
+_pts = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.04], [1.0, 0.0, 0.06], [2.0, 1.0, 1.0]])
+_o = np.asarray(find_obstacles(_pts, np.array([0.0, 0.0, 1.0]), 0.0))
+assert _o.dtype == bool and _o.shape == (4,), "return one True/False per point"
+assert list(_o) == [False, False, True, True], "with the floor at z = 0, only the points above 5 cm are obstacles"
+assert list(find_obstacles(_pts, np.array([0.0, 0.0, 1.0]), -0.03)) == [False, False, False, True], "with the floor at z = 3 cm (d = -0.03), the 6 cm point is only 3 cm above it"
+_pts = camera_to_robot(backproject(DEPTH, F, CX, CY), CAM_TILT, CAM_HEIGHT, CAM_FORWARD)
+_fn, _fd, _ = fit_floor(_pts)
+_count = np.sum(find_obstacles(_pts, _fn, _fd))
+assert 600 < _count < 900, f"expected roughly 750 obstacle points in the scene, got {_count}"
+```
+
+```python solution
+def find_obstacles(points, normal, d, min_height=0.05):
+    height = points @ normal + d
+    return height > min_height
+```
+
+```python run title="Fitted floor vs. trusting z = 0"
+obstacles = find_obstacles(points, normal, d)
+print("trusting z = 0:      ", np.sum(points[:, 2] > 0.05), "obstacle points")
+print("using the fitted floor:", obstacles.sum(), "obstacle points")
+
+plt.scatter(points[~obstacles, 0], points[~obstacles, 2], s=2, label="floor")
+plt.scatter(points[obstacles, 0], points[obstacles, 2], s=4, label="obstacle")
+plt.xlabel("ahead (m)")
+plt.ylabel("height (m)")
+plt.legend()
+plt.show()
+```
+
+Trusting z = 0 would have called about twice as many points obstacles: all the far floor that the bent bracket lifted. With the fitted floor, only the pole and the boxes are left.
+
+---
+
+<Milestone n={6} title="A map from above" />
+
+A planner doesn't care how tall an obstacle is, only where it stands. Flatten the obstacle points onto a grid on the floor: cells 10 cm square, covering 4 m ahead of the robot (x from 0 to 4 m) and 2 m to each side (y from −2 to 2 m). Count the points that fall in each cell, and mark a cell occupied if it holds at least `min_points` of them, so a single noisy point can't block a cell.
+
+Index the grid as `grid[i, j]` with i = ⌊x / cell⌋ and j = ⌊(y + size / 2) / cell⌋. This kind of grid is an **occupancy grid**; the chapter "Mapping" builds them up over many frames.
+
+```python exercise title="occupancy_grid(points, cell=0.1, size=4.0, min_points=3)" hint="n = int(round(size / cell)). i = np.floor(points[:, 0] / cell).astype(int), j = np.floor((points[:, 1] + size / 2) / cell).astype(int). Keep only 0 <= i < n and 0 <= j < n. counts = np.zeros((n, n), dtype=int); np.add.at(counts, (i, j), 1). Return counts >= min_points."
+def occupancy_grid(points, cell=0.1, size=4.0, min_points=3):
+    # Return an (n, n) boolean grid, n = size / cell: True where >= min_points points fall.
+    ...
+```
+
+```python tests
+_pts = np.array([[1.05, 0.05, 0.3]] * 3 + [[2.55, -1.25, 0.3]] * 2 + [[5.0, 0.0, 0.3], [1.0, 3.0, 0.3], [-0.5, 0.0, 0.3]])
+_g = np.asarray(occupancy_grid(_pts))
+assert _g.shape == (40, 40), f"4 m in 10 cm cells is 40 x 40, got {_g.shape}"
+assert _g.dtype == bool, "return a boolean grid (counts >= min_points)"
+assert _g[10, 20], "three points at x = 1.05, y = 0.05 should fill cell (10, 20)"
+assert not _g[25, 7], "only two points at x = 2.55, y = -1.25: below min_points, so cell (25, 7) stays free"
+assert _g.sum() == 1, "points outside the grid (too far, too wide, behind) should be ignored"
+_pts = camera_to_robot(backproject(DEPTH, F, CX, CY), CAM_TILT, CAM_HEIGHT, CAM_FORWARD)
+_fn, _fd, _ = fit_floor(_pts)
+_grid = np.asarray(occupancy_grid(_pts[find_obstacles(_pts, _fn, _fd)]))
+assert _grid[12, 17] and _grid[18, 24] and _grid[26, 10], "the pole, the low box and the tall box should each fill cells: check (12, 17), (18, 24) and (26, 10)"
+assert 25 <= _grid.sum() <= 60, f"expected around 40 occupied cells, got {_grid.sum()}"
+```
+
+```python solution
+def occupancy_grid(points, cell=0.1, size=4.0, min_points=3):
+    n = int(round(size / cell))
+    i = np.floor(points[:, 0] / cell).astype(int)
+    j = np.floor((points[:, 1] + size / 2) / cell).astype(int)
+    keep = (i >= 0) & (i < n) & (j >= 0) & (j < n)
+    counts = np.zeros((n, n), dtype=int)
+    np.add.at(counts, (i[keep], j[keep]), 1)
+    return counts >= min_points
+```
+
+```python run title="Obstacles, seen from above"
+grid = occupancy_grid(points[obstacles])
+print(grid.sum(), "occupied cells")
+plt.imshow(grid, origin="lower", extent=[-2, 2, 0, 4], cmap="Greys")
+plt.gca().invert_xaxis()            # the robot's left (+y) on the left of the picture
+plt.scatter([0], [0], s=80, marker="^", label="robot")
+plt.xlabel("y: to the left (m)")
+plt.ylabel("x: ahead (m)")
+plt.legend()
+plt.title("Occupancy grid")
+plt.show()
+```
+
+---
+
+<Milestone n={7} title="The nearest obstacle" />
+
+Last question, the one the robot's controller asks every frame: how far is the nearest obstacle, and in which direction? Measure from the robot's centre (the origin) in the floor plane, using x and y only. Report the bearing in degrees, counter-clockwise from straight ahead, so positive is to the left.
+
+```python exercise title="nearest_obstacle(points)" hint="dist = np.hypot(points[:, 0], points[:, 1]); k = np.argmin(dist). Return dist[k] and np.degrees(np.arctan2(points[k, 1], points[k, 0]))."
+def nearest_obstacle(points):
+    # points: (N, 3) obstacle points in the robot frame.
+    # Return (distance in metres, bearing in degrees) of the nearest one.
+    ...
+```
+
+```python tests
+_dist, _bear = nearest_obstacle(np.array([[2.0, 0.0, 0.3], [1.0, 1.0, 0.2], [3.0, -1.0, 0.5]]))
+assert abs(_dist - np.sqrt(2)) < 1e-9, f"the nearest point is (1, 1), √2 = 1.414 m away; got {_dist:.3f}"
+assert abs(_bear - 45) < 1e-9, f"(1, 1) is 45° to the left; got {_bear:.1f}°"
+_dist, _bear = nearest_obstacle(np.array([[0.5, -0.5, 1.0], [3.0, 0.0, 0.2]]))
+assert abs(_bear + 45) < 1e-9, "a point ahead and to the right should have a negative bearing: -45°"
+_pts = camera_to_robot(backproject(DEPTH, F, CX, CY), CAM_TILT, CAM_HEIGHT, CAM_FORWARD)
+_fn, _fd, _ = fit_floor(_pts)
+_dist, _bear = nearest_obstacle(_pts[find_obstacles(_pts, _fn, _fd)])
+assert abs(_dist - 1.20) < 0.04, f"the nearest obstacle in the scene should be about 1.2 m away, got {_dist:.2f} m"
+assert abs(_bear + 7.5) < 2.5, f"it should be a little to the right (about -7°), got {_bear:.1f}°"
+```
+
+```python solution
+def nearest_obstacle(points):
+    dist = np.hypot(points[:, 0], points[:, 1])
+    k = np.argmin(dist)
+    return dist[k], np.degrees(np.arctan2(points[k, 1], points[k, 0]))
+```
+
+```python run title="The whole pipeline"
+points = camera_to_robot(backproject(DEPTH, F, CX, CY), CAM_TILT, CAM_HEIGHT, CAM_FORWARD)
+normal, d, _ = fit_floor(points)
+obstacles = find_obstacles(points, normal, d)
+grid = occupancy_grid(points[obstacles])
+dist, bearing = nearest_obstacle(points[obstacles])
+side = "left" if bearing > 0 else "right"
+print(f"nearest obstacle: {dist:.2f} m away, {abs(bearing):.0f}° to the {side}")
+
+plt.imshow(grid, origin="lower", extent=[-2, 2, 0, 4], cmap="Greys")
+plt.gca().invert_xaxis()
+plt.scatter([0], [0], s=80, marker="^", label="robot")
+b = np.radians(bearing)
+plt.plot([0, dist * np.sin(b)], [0, dist * np.cos(b)], linewidth=2, label=f"nearest: {dist:.2f} m")
+plt.xlabel("y: to the left (m)")
+plt.ylabel("x: ahead (m)")
+plt.legend()
+plt.show()
+```
+
+It's the pole: 1.2 m away, about 7° to the right. From 4,800 depth readings to one number a controller can act on.
+
+---
+
+## You built an obstacle *map*
+
+You took a raw depth image and turned it into what a robot needs to move: which cells in front of it are blocked, and how far away the nearest danger is. Every step was something from this chapter.
+
+<Recap>
+
+- **Back-projection** turned pixels and depths into a point cloud in the camera frame.
+- A **rotation and a shift** moved it into the robot frame, tilt and all.
+- **RANSAC** found the floor plane, and caught a camera that was mounted 2° off.
+- **Height above the plane** separated obstacles from floor.
+- An **occupancy grid** flattened the obstacles into a map, and the nearest obstacle fell out of it.
+
+</Recap>
+
+<Stretch>
+
+- Use the fitted normal to correct the tilt. Its x part tells you how far the camera really leans: try `CAM_TILT + np.arcsin(-normal[0])`, re-run the pipeline, and check the floor now comes out flat.
+- How few RANSAC iterations still find the floor? Work out the inlier share from `floor_mask` and use the formula from "Finding the floor" for a 3-point sample.
+- The tall box hides part of the floor behind it. Cells there are neither free nor occupied: they're unknown. Mark them by walking along each pixel's ray. That's where "Mapping" starts.
+- Group neighbouring occupied cells into separate obstacles and report the size and centre of each.
+
+</Stretch>
+
+Next chapter: Mapping. Robots build grids like this one up over many frames, into maps of whole rooms.

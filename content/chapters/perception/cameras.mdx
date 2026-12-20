@@ -1,0 +1,248 @@
+## A grid of *numbers*
+
+A camera doesn't see chairs or people. It measures light. Behind the lens sits a sensor covered in a grid of tiny light meters, one per **pixel**, and each one reports how much light landed on it. A colour camera reports three numbers per pixel: red, green and blue.
+
+So what a robot gets from its camera is a grid of numbers. A common size is 640 pixels wide by 480 tall: 307,200 pixels, delivered 30 times a second.
+
+```python run title="An image is an array"
+import numpy as np
+
+image = np.zeros((6, 8), dtype=int)   # 6 rows, 8 columns, all dark
+image[2, 5] = 255                     # one bright pixel
+print(image)
+print("shape (rows, columns):", image.shape)
+```
+
+Pixels are counted from the top-left corner. The column number is called **u** and grows to the right. The row number is **v** and grows *downwards*. NumPy puts the row first, so the bright pixel above is `image[v, u]` with v = 2 and u = 5.
+
+This chapter turns that grid back into geometry: where things are, how far away, and what they are. First question: a point out in the world lands on which pixel?
+
+---
+
+## Light through a *pinhole*
+
+Take a closed box and poke a tiny hole in one side. Light from each point outside travels in a straight line through the hole and hits the back wall. Each point lights up one spot, so a picture forms on the back wall, upside down.
+
+That's the **pinhole camera** model, and nearly all of robot vision is built on it. A real lens gathers far more light than a pinhole, but it bends the rays to (very nearly) the same spots.
+
+Drawings usually put an imaginary **image plane** in front of the hole instead of behind it, at the same distance. The picture there is the same size and the right way up. The distance from the pinhole to the image plane is the **focal length**, written **f**.
+
+<PinholeCamera />
+
+Drag A and B around. A point higher up lands higher in the image, on a smaller row number. Pull a point further from the camera at the same height and it slides towards the centre row.
+
+<Analogy title="A camera obscura">
+Before photography, artists traced pictures in a *camera obscura*: a dark room with a small hole in one wall. The street outside appeared on the opposite wall, upside down and in full colour. A camera is that room, shrunk to fit in your hand, with a sensor where the wall was.
+</Analogy>
+
+---
+
+## From metres to *pixels*
+
+Look at the side view again. The ray from a point at height Y and distance Z passes through the pinhole and crosses the image plane at height f × Y / Z. The small triangle (pinhole to image plane) and the big one (pinhole to the point) have the same shape, so their sides keep the same ratio.
+
+Do that sideways and up-down, then shift so that (0, 0) is the image's top-left corner instead of its centre, and you have the **pinhole projection**:
+
+$$
+u = f\,\frac{X}{Z} + c_x \qquad v = f\,\frac{Y}{Z} + c_y
+$$
+
+In words: divide by the distance, scale by the focal length, then move to the image centre. Three conventions make it work:
+
+- (X, Y, Z) is in the **camera frame**: z points straight out of the lens, x to the right, y *down*, so that y grows the same way as the rows.
+- f is measured in pixels, not millimetres.
+- (cx, cy) is the **principal point**, the pixel where the centre line hits the image. It's close to the middle: about (320, 240) for a 640 × 480 image.
+
+f, cx and cy are the camera's **intrinsics**. They describe the camera itself, wherever it's mounted.
+
+```python run title="Project one point"
+f, cx, cy = 500.0, 320.0, 240.0     # a 640 x 480 camera
+
+X, Y, Z = 0.4, -0.2, 2.0            # 40 cm right, 20 cm up (y points down), 2 m ahead
+u = f * X / Z + cx
+v = f * Y / Z + cy
+print(f"lands at u = {u:.0f}, v = {v:.0f}")
+```
+
+The point is above the centre line, so it lands above the middle row: v = 190 is less than 240. Now do it for many points at once.
+
+```python exercise title="project(points, f, cx, cy)" hint="points[:, 0], points[:, 1] and points[:, 2] are the X, Y and Z columns. Compute u and v for all rows at once, then return np.column_stack([u, v])."
+import numpy as np
+
+def project(points, f, cx, cy):
+    # points is an (N, 3) array of (X, Y, Z) in the camera frame.
+    # Return an (N, 2) array of pixel coordinates (u, v).
+    ...
+```
+
+```python tests
+import numpy as np
+_p = project(np.array([[0.0, 0.0, 2.0]]), 500, 320, 240)
+assert np.shape(_p) == (1, 2), "one point in should give one (u, v) row out: shape (1, 2)"
+assert np.allclose(_p, [[320, 240]]), "a point straight ahead should land on the principal point (cx, cy) = (320, 240)"
+assert np.allclose(project(np.array([[0.4, -0.2, 2.0]]), 500, 320, 240), [[420, 190]]), "(0.4, -0.2, 2) should land at u = 420, v = 190"
+_q = project(np.array([[1.0, 0.5, 4.0], [0.5, 0.25, 2.0]]), 500, 320, 240)
+assert np.allclose(_q[0], _q[1]), "two points on the same ray (one twice as far and twice as far out) should land on the same pixel"
+assert np.allclose(project(np.array([[0.1, 0.1, 1.0], [-0.3, 0.2, 3.0]]), 400, 300, 200), [[340, 240], [260, 226.6666667]]), "use the f, cx and cy you're given, not fixed numbers"
+```
+
+```python solution
+import numpy as np
+
+def project(points, f, cx, cy):
+    points = np.asarray(points, dtype=float)
+    X, Y, Z = points[:, 0], points[:, 1], points[:, 2]
+    u = f * X / Z + cx
+    v = f * Y / Z + cy
+    return np.column_stack([u, v])
+```
+
+<UnderTheHood title="Finding f, cx and cy">
+You don't read the intrinsics off a datasheet; you **calibrate**. Print a checkerboard, photograph it from 10 to 20 angles, and let a calibration routine (OpenCV's `calibrateCamera` is the usual one) find the corners in every photo. It then solves for the f, cx and cy (and lens distortion) that best explain where the corners landed.
+
+You can sanity-check the result. Focal length in pixels is the lens's focal length divided by the size of one pixel: a 4 mm lens on a sensor with 3 µm pixels gives f = 4 / 0.003 ≈ 1333 px.
+</UnderTheHood>
+
+<DeepDive title="The intrinsic matrix and lens distortion">
+In homogeneous coordinates (the trick from "Frames & transforms", one size up) the projection is a matrix multiply followed by a divide:
+
+$$
+Z \begin{pmatrix} u \\ v \\ 1 \end{pmatrix} = \underbrace{\begin{pmatrix} f_x & s & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{pmatrix}}_{K} \begin{pmatrix} X \\ Y \\ Z \end{pmatrix}
+$$
+
+$K$ is the **intrinsic matrix**. $f_x$ and $f_y$ differ slightly if pixels aren't square; the skew $s$ is almost always 0. To project a point given in the world frame, put the camera's pose in front: $K\,[R \mid t]$, a 3×4 **projection matrix**.
+
+Real lenses also bend straight lines. **Radial distortion** pushes points in or out depending on their distance $r$ from the centre (barrel or pincushion), usually modelled as $1 + k_1 r^2 + k_2 r^4 + k_3 r^6$, plus small tangential terms for a lens that isn't quite parallel to the sensor. Calibration estimates these too, and images are usually undistorted before anything else, so the pinhole model holds. Fisheye lenses need a different model altogether.
+</DeepDive>
+
+---
+
+## Where depth *goes*
+
+Every point along one ray through the pinhole lands on the same pixel. The projection divides by Z, and that throws away how far away the point was.
+
+<Predict
+  question="Point A is 2 m in front of the camera and 0.5 m above the centre line. Point B is 4 m in front. How high must B be to land on exactly the same pixel as A?"
+  min={0}
+  max={2}
+  step={0.1}
+  unit=" m"
+  answer={1}
+  tolerance={0.1}
+  explain="Twice as far away needs twice as high: 1.0 m. Then Y / Z is 0.25 for both, so f × Y / Z is the same and they land on the same row."
+/>
+
+<PinholeCamera mode="ray" />
+
+Drag A anywhere, then slide B along A's ray. B's row never changes. A toy car 1 m away and a real car 20 m away can fill exactly the same pixels.
+
+<KeyIdea>
+One camera measures *directions*, not distances.
+</KeyIdea>
+
+That's why robots add depth sensors, use two cameras (next lesson), or lean on what they know about the world.
+
+<UnderTheHood title="Getting depth back from the floor">
+If you know a point is on the floor, one camera is enough. Say the camera is 0.5 m above a flat floor, looking straight ahead, with f = 500 px and cy = 240. A floor point is 0.5 m below the lens, so Y = 0.5 (y points down) and it lands at v = 500 × 0.5 / Z + 240. If you see it on row 340, then 500 × 0.5 / Z = 100, so Z = 2.5 m.
+
+Robots use this **flat-floor assumption** all the time, for example to judge how far away the bottom of an obstacle is. It fails on ramps, on stairs, and for anything that isn't touching the floor.
+</UnderTheHood>
+
+<DeepDive title="Depth from one image">
+A single image still holds depth cues. Known sizes work: a standard door is about 2 m tall, so its height in pixels gives its distance. The flat floor works, as above. A moving camera is a stereo pair spread over time: **structure from motion** and monocular visual odometry recover 3D structure from a sequence of frames, but only up to an unknown scale, because a world twice as big seen from twice as far gives the same pictures. Robots fix the scale with an IMU, wheel odometry or an object of known size.
+
+Neural networks trained on large datasets can also predict a depth for every pixel of one image (**monocular depth estimation**). They're good at which things are in front of which, and less reliable at absolute distances, especially in scenes unlike their training data.
+</DeepDive>
+
+---
+
+## Wide or *narrow*
+
+The focal length decides how much of the world fits in the image. A short focal length squeezes a wide view onto the sensor. A long one zooms in on a narrow slice. The angle the image covers is the **field of view** (FOV):
+
+$$
+\text{FOV} = 2 \arctan\frac{\text{image size}}{2f}
+$$
+
+<PinholeCamera zoom initialF={400} />
+
+Slide f from 150 px up to 900 px. The field of view (top to bottom, across 480 rows) narrows from 116° to 30°. A and B spread further apart in the image, and then fall off its edges.
+
+```python run title="Field of view for a 640-pixel-wide camera"
+import numpy as np
+
+for f in [250, 500, 1000]:
+    fov = 2 * np.degrees(np.arctan(640 / (2 * f)))
+    print(f"f = {f:4d} px  ->  {fov:5.1f}° from left to right")
+```
+
+The pixel count is fixed, so a wider view means each pixel covers a bigger patch of the world. A robot that needs to see the floor near its wheels and the walls beside it wants a wide view. A robot that has to read a label across a warehouse wants a narrow one.
+
+<Quiz
+  question="Two 640 × 480 cameras look at the same sign 10 m away. One has f = 250 px, the other f = 1000 px. Which sees the sign in more detail?"
+  options={["f = 250 px", "f = 1000 px", "Both the same: same number of pixels"]}
+  answer={1}
+  feedback={["That one sees more of the scene, but the sign takes up fewer pixels in it.", null, "Both images have the same pixels, but they're spread over very different angles."]}
+  explain="Size in the image is f × size / Z, so four times the focal length makes the sign four times as wide in pixels: sixteen times as many pixels cover it."
+/>
+
+---
+
+## Camera frame, robot *frame*
+
+The camera frame points z forward, x right and y down. Robots describe themselves differently: x forward, y to the left, z up, with the origin on the floor under the robot's centre. Same point, different numbers.
+
+For a camera looking straight ahead, the axes match up like this:
+
+- robot forward (x) = camera z,
+- robot left (y) = camera −x,
+- robot up (z) = camera −y.
+
+That's a rotation. Write it as a 3×3 matrix whose columns are the camera's x, y and z axes seen from the robot, then add where the camera sits on the robot. It's the "rotate, then shift" from "Frames & transforms", with one more dimension:
+
+$$
+p_\text{robot} = R\, p_\text{cam} + t
+$$
+
+```python run title="Camera frame to robot frame"
+import numpy as np
+
+# columns: the camera's x, y and z axes, written in the robot frame
+R = np.array([[0, 0, 1],
+              [-1, 0, 0],
+              [0, -1, 0]], dtype=float)
+t = np.array([0.1, 0.0, 0.3])       # camera 10 cm ahead of the centre, 30 cm up
+
+p_cam = np.array([0.5, 0.2, 2.0])   # 0.5 m right, 0.2 m below the lens, 2 m ahead
+print("in the robot frame:", R @ p_cam + t)
+```
+
+The point is 2.1 m ahead of the robot's centre, 0.5 m to its right (y = −0.5) and 0.1 m above the floor. Most robot cameras are also tilted down to see the floor. Then R includes the tilt as well; you'll build that one in this chapter's project.
+
+<Quiz
+  question="A camera sits at the origin of the robot frame, looking straight ahead. A point is at (0, −1, 3) in the camera frame. Where is it in the robot frame?"
+  options={["(3, 0, 1)", "(3, 0, −1)", "(0, 1, 3)", "(0, −1, 3)"]}
+  answer={0}
+  feedback={[null, "Camera y points down, so −1 in camera y is 1 m up. Robot z = −(camera y).", "That swaps the numbers around without changing frames. Robot x is camera z.", "That's the same numbers in the wrong frame."]}
+  explain="Robot x = camera z = 3. Robot y = −(camera x) = 0. Robot z = −(camera y) = 1. Three metres ahead and one metre up."
+/>
+
+<UnderTheHood title="Two frames per camera">
+ROS writes these conventions down in REP 103: body frames are x forward, y left, z up, and camera **optical frames** (names with an `_optical` suffix) are z forward, x right, y down. A robot's description usually has both frames for each camera, joined by a fixed rotation like the one above. Mixing them up is one of the most common perception bugs: everything comes out turned by 90°.
+</UnderTheHood>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- An image is a grid of numbers. Columns are **u**, rows are **v**, counted from the top-left.
+- The **pinhole model** projects a point (X, Y, Z) in the camera frame to $u = fX/Z + c_x$, $v = fY/Z + c_y$.
+- The **camera frame** points z forward, x right, y down. The robot frame points x forward, y left, z up.
+- **Focal length** sets the **field of view**: short is wide, long is narrow and detailed.
+- Every point on a ray lands on the same pixel: one image loses **depth**.
+
+</Recap>
+
+Next: two cameras, and how they get depth back.

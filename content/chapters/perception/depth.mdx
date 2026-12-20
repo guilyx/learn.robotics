@@ -1,0 +1,287 @@
+## Two *eyes*
+
+Hold a finger close to your face and look at it with one eye, then the other. The finger jumps sideways against the background. Things far away barely move.
+
+That jump is how two cameras get depth back. Put two identical cameras side by side, a distance **B** apart (the **baseline**), both looking straight ahead. A point in front of them lands a little further right in the left camera's image than in the right camera's. The shift, in pixels, is the **disparity**, d:
+
+$$
+d = u_\text{left} - u_\text{right}
+$$
+
+Near points have a big disparity, far points a small one. A star has none at all. A pair of cameras used this way is a **stereo camera**.
+
+<Quiz
+  question="A stereo camera on a robot looks at a hillside 20 km away. What disparity does it measure for it?"
+  options={["A large one: the hill is huge", "Close to zero", "A negative one"]}
+  answer={1}
+  feedback={["Size doesn't matter, distance does. Far things shift less between the two images, however big they are.", null, "Negative disparity would mean the point is behind the cameras."]}
+  explain="At 20 km both cameras look along almost exactly the same direction, so the hill lands on almost the same column in both images."
+/>
+
+<Analogy title="Your own stereo camera">
+Your eyes are a stereo pair with a baseline of about 6 cm. Your brain matches the two images and turns the shift into a feeling of depth, without you noticing. It works best within arm's reach and fades with distance, for the reason you'll see two screens from now.
+</Analogy>
+
+---
+
+## Depth from *disparity*
+
+The disparity shrinks in proportion as the distance grows: twice as far, half the shift. Turned around, that gives the depth:
+
+$$
+Z = \frac{f\,B}{d}
+$$
+
+In words: depth is focal length times baseline, divided by disparity. f and d are in pixels, so Z comes out in the units of B.
+
+<Predict
+  question="A stereo camera has f = 200 px and B = 0.3 m. A point has a disparity of 20 px. How far away is it?"
+  min={0}
+  max={6}
+  step={0.1}
+  unit=" m"
+  answer={3}
+  tolerance={0.2}
+  explain="Z = f × B / d = 200 × 0.3 / 20 = 3 m."
+/>
+
+<StereoDepth />
+
+Drag the point near and far. Close up, the disparity is large and changes fast as you move. Far away, it's a handful of pixels. Pixels are whole numbers, so the robot's estimate (orange ring) jumps in steps, and the violet band shows everywhere the point could really be. It grows fast with distance. Widen the baseline and it shrinks again.
+
+<UnderTheHood title="Where Z = fB/d comes from">
+Put the cameras at x = −B/2 and x = +B/2, both looking along z with the same f and cx. A point at (X, Z) projects to
+
+$$
+u_\text{left} = f\,\frac{X + B/2}{Z} + c_x \qquad u_\text{right} = f\,\frac{X - B/2}{Z} + c_x
+$$
+
+Subtract: $d = u_\text{left} - u_\text{right} = fB/Z$. Everything about X and cx cancels, which is why depth depends only on the disparity.
+
+This assumes the two images are **rectified**: warped so that a point lands on the same row in both. Real stereo cameras are calibrated and rectified first, so the search for a match only has to run along one row.
+</UnderTheHood>
+
+---
+
+## Far is *fuzzy*
+
+To measure d, the robot has to find the same point in both images. That matching is good to about a pixel. One pixel hardly matters close up, but it matters a lot far away. With f = 200 px and B = 0.3 m:
+
+| Distance | Disparity | If d is off by 1 px |
+| --- | --- | --- |
+| 1 m | 60 px | 0.98 to 1.02 m |
+| 2 m | 30 px | 1.94 to 2.07 m |
+| 5 m | 12 px | 4.62 to 5.45 m |
+
+Double the distance and the error roughly quadruples. The depth error grows with the **square** of the distance:
+
+$$
+\Delta Z \approx \frac{Z^2}{f B}\,\Delta d
+$$
+
+That's why a stereo camera is accurate up close and vague far away, and why a wider baseline or a longer focal length helps: both make fB bigger.
+
+```python run autorun title="Depth error against distance"
+import numpy as np
+import matplotlib.pyplot as plt
+
+f = 200.0                          # px
+Z = np.linspace(0.5, 6, 100)       # true distance, m
+for B in [0.1, 0.3]:
+    d = f * B / Z                  # true disparity, px
+    spread = (f * B / (d - 1) - f * B / (d + 1)) / 2
+    plt.plot(Z, spread, label=f"baseline {B} m")
+    print(f"B = {B} m: error at 1 m = {spread[9] * 100:.1f} cm, at {Z[-1]:.0f} m = {spread[-1] * 100:.0f} cm")
+plt.xlabel("distance (m)")
+plt.ylabel("depth error for ±1 px (m)")
+plt.legend()
+plt.title("Stereo depth gets fuzzy with distance")
+plt.show()
+```
+
+Now write the conversion. A disparity of 0 (or less) means no match or a point at infinity, so return `np.inf` there.
+
+```python exercise title="depth_from_disparity(d, f, B)" hint="Convert with d = np.asarray(d, dtype=float). Then np.where(d > 0, f * B / d, np.inf) gives the depth where d is positive and infinity elsewhere. Wrap it in with np.errstate(divide='ignore'): to silence the warning for d = 0."
+import numpy as np
+
+def depth_from_disparity(d, f, B):
+    # d: a disparity in pixels, or an array of them. Return depth in metres (np.inf where d <= 0).
+    ...
+```
+
+```python tests
+import numpy as np
+assert abs(float(depth_from_disparity(20, 200, 0.3)) - 3.0) < 1e-9, "f = 200, B = 0.3, d = 20 should give 3 m"
+_z = depth_from_disparity(np.array([60, 30, 12]), 200, 0.3)
+assert np.allclose(_z, [1.0, 2.0, 5.0]), "it should work on arrays: 60, 30, 12 px should give 1, 2, 5 m"
+assert np.isinf(depth_from_disparity(np.array([0.0]), 200, 0.3)[0]), "zero disparity should give np.inf"
+assert np.isinf(depth_from_disparity(np.array([-3.0]), 200, 0.3)[0]), "negative disparity (a bad match) should also give np.inf"
+assert abs(float(depth_from_disparity(10, 500, 0.12)) - 6.0) < 1e-9, "use the f and B you're given: 500 × 0.12 / 10 = 6 m"
+```
+
+```python solution
+import numpy as np
+
+def depth_from_disparity(d, f, B):
+    d = np.asarray(d, dtype=float)
+    with np.errstate(divide="ignore"):
+        return np.where(d > 0, f * B / d, np.inf)
+```
+
+<DeepDive title="Matching, and why the square">
+The square comes straight from the formula. $Z = fB/d$, so a small change in disparity changes depth by
+
+$$
+\frac{\partial Z}{\partial d} = -\frac{fB}{d^2} = -\frac{Z^2}{fB}
+$$
+
+The ±1 px band isn't symmetric (it stretches further away than towards you), but for small errors it's $\pm Z^2/(fB)$.
+
+Finding the match is the hard part. **Block matching** slides a small patch from the left image along the same row of the right image and picks the shift with the smallest difference (for example the sum of absolute differences). **Semi-global matching** (Hirschmüller, 2005) adds a penalty for neighbouring pixels disagreeing, which fills in weak areas. Fitting a parabola to the matching cost around the best shift gives **sub-pixel** disparity, often good to a fraction of a pixel. Matching still fails on blank walls, repeating patterns (fences, tiles), reflections, and at the edges of objects, where one camera sees background the other can't.
+</DeepDive>
+
+---
+
+## Depth *cameras*
+
+Many robots skip the matching and carry a **depth camera**, which measures depth at every pixel itself. Its output is a **depth image**: a grid like a normal image, but each pixel holds a distance (usually Z, in metres or millimetres) instead of a colour.
+
+Two common kinds:
+
+- **Structured light**: a projector shines a known pattern of infrared dots or stripes, and a camera beside it sees where the pattern lands. It's stereo with one camera replaced by the projector, and the pattern gives every surface something to match.
+- **Time of flight** (**ToF**): the camera sends out infrared light and measures, at every pixel, how long it takes to come back. Light travels about 30 cm per nanosecond, so the timing has to be extraordinarily precise.
+
+Both are **active** sensors: they bring their own light. Both struggle in bright sunlight, which drowns out their infrared. Black, shiny and see-through things (glass, mirrors) can return no depth or a wrong one. Pixels with no reading usually come back as 0, so code that uses depth images has to skip zeros.
+
+<Quiz
+  question="A robot drives towards a plain white wall in a dimly lit room. Which sensor is most likely to fail to measure the wall?"
+  options={["A passive stereo pair (two ordinary cameras)", "A structured-light depth camera", "A time-of-flight camera"]}
+  answer={0}
+  feedback={[null, "It projects its own pattern onto the wall, so there's always something to match, even in the dark.", "It times its own light, so a blank wall in the dark is fine."]}
+  explain="Passive stereo needs texture to match between the two images, and light to see it by. A blank wall in dim light has neither."
+/>
+
+<UnderTheHood title="How a time-of-flight camera times light">
+Timing single pulses to a fraction of a nanosecond at every pixel is hard, so most ToF cameras send light whose brightness is modulated at tens of megahertz and measure the **phase shift** of the returning wave. The distance is $c\,\Delta\varphi / (4\pi f_\text{mod})$, where $c$ is the speed of light and $f_\text{mod}$ the modulation frequency.
+
+The phase wraps round every $c / (2 f_\text{mod})$: at 20 MHz, every 7.5 m, so something 8 m away can read as 0.5 m. Cameras combine two or more frequencies to undo this. Light that bounces off a second surface before returning (**multipath**) makes inside corners look rounded. And a ToF pixel measures the distance along its ray, which the camera converts to Z using the pixel's direction.
+
+Some depth cameras combine the ideas: two infrared cameras plus a dot projector, so stereo matching works even on blank walls.
+</UnderTheHood>
+
+---
+
+## Pixels back to *points*
+
+A depth image tells you how far away each pixel is. Run the pinhole projection backwards and you get the 3D point:
+
+$$
+X = (u - c_x)\,\frac{Z}{f} \qquad Y = (v - c_y)\,\frac{Z}{f} \qquad Z = \text{depth}
+$$
+
+This is **back-projection**. Do it for every pixel and you get a **point cloud**: a list of 3D points, one for each pixel with a valid depth.
+
+<DepthToCloud />
+
+Drag over the depth image. The box in the middle is a block of near (strong blue) pixels; in the cloud it becomes a little wall of points standing on the floor, 1.8 m ahead. Switch to the view from above: the back wall becomes a line, the box's front another, and the floor fans out between them, like a floor plan.
+
+<KeyIdea>
+A depth image plus the camera's intrinsics *is* a 3D point cloud.
+</KeyIdea>
+
+---
+
+## A point cloud *in code*
+
+The depth image from the visual is loaded as `room` (24 rows by 32 columns), with its intrinsics `F`, `CX` and `CY`. Turn it into a point cloud.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+F, CX, CY = 24.0, 15.5, 11.5      # a tiny 32 x 24 depth camera
+CAM_H = 0.6                        # 0.6 m above the floor, looking straight ahead
+
+def _room():
+    v, u = np.mgrid[0:24, 0:32].astype(float)
+    dx, dy = (u - CX) / F, (v - CY) / F          # each pixel's ray, with z = 1
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = np.full(u.shape, 4.5)                                      # back wall
+        z = np.where(dy > 0, np.minimum(z, CAM_H / dy), z)             # floor
+        front = (dx * 1.8 > -0.2) & (dx * 1.8 < 0.5) & (dy * 1.8 > 0.1) & (dy * 1.8 < 0.6)
+        z = np.where(front & (z > 1.8), 1.8, z)                        # the box's front face
+        zt = np.where(dy > 0, 0.1 / dy, np.inf)
+        top = (zt > 1.8) & (zt < 2.4) & (dx * zt > -0.2) & (dx * zt < 0.5)
+        z = np.where(top & (zt < z), zt, z)                            # the box's top
+    return np.round(z, 3)
+
+room = _room()
+```
+
+```python exercise title="backproject(depth, f, cx, cy)" hint="v, u = np.nonzero(depth) gives the row and column of every pixel that isn't 0. Then z = depth[v, u], x = (u - cx) * z / f, y = (v - cy) * z / f, and return np.column_stack([x, y, z])."
+import numpy as np
+
+def backproject(depth, f, cx, cy):
+    # depth is a 2D array of Z values in metres; 0 means "no reading".
+    # Return an (N, 3) array of (X, Y, Z) points in the camera frame, one per valid pixel.
+    ...
+```
+
+```python tests
+import numpy as np
+_d = np.array([[0.0, 2.0, 0.0],
+               [1.0, 0.0, 4.0]])
+_p = np.asarray(backproject(_d, 2.0, 1.0, 0.5))
+assert _p.shape == (3, 3), f"three valid pixels should give three points, shape (3, 3), but got {_p.shape}"
+_want = np.array([[0.0, -0.5, 2.0], [-0.5, 0.25, 1.0], [2.0, 1.0, 4.0]])
+assert np.allclose(_p[np.lexsort(_p.T)], _want[np.lexsort(_want.T)]), "the points should be (0, -0.5, 2), (-0.5, 0.25, 1) and (2, 1, 4)"
+_c = backproject(room, F, CX, CY)
+assert len(_c) == room.size, "every pixel of the room has a depth, so you should get 768 points"
+assert np.isclose(_c[:, 2].min(), room.min()), "the Z column should be the depth values themselves"
+```
+
+```python solution
+import numpy as np
+
+def backproject(depth, f, cx, cy):
+    v, u = np.nonzero(depth)
+    z = depth[v, u]
+    x = (u - cx) * z / f
+    y = (v - cy) * z / f
+    return np.column_stack([x, y, z])
+```
+
+```python run title="The room as a point cloud"
+cloud = backproject(room, F, CX, CY)
+print(len(cloud), "points from a", room.shape, "depth image")
+
+fig, ax = plt.subplots(1, 2, figsize=(10, 3.6))
+ax[0].scatter(cloud[:, 2], CAM_H - cloud[:, 1], s=6)
+ax[0].set_xlabel("ahead (m)")
+ax[0].set_ylabel("height above the floor (m)")
+ax[0].set_title("from the side")
+ax[1].scatter(cloud[:, 2], -cloud[:, 0], s=6)
+ax[1].set_xlabel("ahead (m)")
+ax[1].set_ylabel("to the left (m)")
+ax[1].set_title("from above")
+for a in ax:
+    a.set_aspect("equal")
+plt.show()
+```
+
+A few lines of NumPy turned 768 depth readings into a 3D model of the room. A 640 × 480 depth camera gives about 300,000 points per frame the same way.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Two cameras a **baseline** B apart see a point shifted by a **disparity** d. Depth is $Z = fB/d$.
+- Near points have big disparities. Depth error grows with the **square** of the distance.
+- **Depth cameras** (structured light, time of flight) bring their own light and give a **depth image** directly. Zeros mean no reading.
+- **Back-projection** turns each pixel and its depth into a 3D point: $X = (u - c_x)Z/f$, $Y = (v - c_y)Z/f$. All of them together are a **point cloud**.
+
+</Recap>
+
+Next: most of those points are floor. Finding the floor, and what sticks out of it.
