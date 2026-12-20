@@ -1,0 +1,194 @@
+## The world in *slices*
+
+Real robots move smoothly. Computers can't do smooth: they work in steps. So to simulate a robot, or to predict where a real one will be, we chop time into small slices and move the world forward one slice at a time.
+
+The length of one slice is the **time step**, written **dt** ("a little bit of t"). If a robot moves at 0.5 m/s and dt is 0.1 s, then each step it moves
+
+$$
+0.5 \times 0.1 = 0.05 \text{ m}
+$$
+
+So the rule for one step is: new position = old position + speed × dt. Repeat it and you have a simulation.
+
+<Analogy title="A flipbook">
+A flipbook is a stack of still drawings. Flip them fast and you see motion. A simulation is a flipbook the computer draws one page at a time, each page a time step later than the last. Thinner pages (a smaller dt) give smoother motion, but more pages to draw.
+</Analogy>
+
+---
+
+## Speed changes *too*
+
+If the speed changes, it gets its own update rule: new speed = old speed + acceleration × dt. Here a robot speeds up from rest at 0.5 m/s² for 4 seconds.
+
+```python run title="A robot speeding up, in steps"
+a = 0.5            # acceleration, m/s²
+
+for dt in [0.5, 0.1, 0.01]:
+    x, v = 0.0, 0.0
+    for step in range(round(4 / dt)):
+        x = x + v * dt      # move using the current speed
+        v = v + a * dt      # then speed up
+    print(f"dt = {dt:<5}  distance after 4 s: {x:.3f} m")
+
+print("physics says:              ", 0.5 * a * 4 ** 2, "m")
+```
+
+With big steps the answer is noticeably short (3.5 m instead of 4 m). The update uses the speed at the *start* of each step, but the robot keeps speeding up during it. Smaller steps make that mistake smaller.
+
+<Quiz
+  question="Why is the dt = 0.5 simulation short of the true 4 m?"
+  options={["The acceleration is rounded down", "Each step uses the speed from the start of the step, which is too slow for the rest of it", "Python can't represent 0.5 exactly"]}
+  answer={1}
+  feedback={["The acceleration is exact. Look at which speed each step uses.", null, "0.5 is exact in binary. The difference is far bigger than rounding."]}
+  explain="During each step the real robot gets faster, but the simulation pretends it stays at its starting speed. Shorter steps leave less time for that to matter."
+/>
+
+---
+
+## Moving in *2D*
+
+A wheeled robot on a floor moves forward along its heading θ, and turns at a rate ω. Split the forward motion into its x and y parts with cosine and sine, and you get one step of the most common robot model there is, often called the **unicycle model**:
+
+$$
+\begin{aligned}
+x &\leftarrow x + v \cos\theta \; dt \\
+y &\leftarrow y + v \sin\theta \; dt \\
+\theta &\leftarrow \theta + \omega \; dt
+\end{aligned}
+$$
+
+```python run title="One step of the unicycle model"
+import math
+
+x, y, theta = 0.0, 0.0, math.radians(30)   # at the origin, facing 30°
+v, omega, dt = 1.0, 0.5, 0.1               # 1 m/s forward, turning 0.5 rad/s
+
+x = x + v * math.cos(theta) * dt
+y = y + v * math.sin(theta) * dt
+theta = theta + omega * dt
+print(f"x = {x:.4f} m, y = {y:.4f} m, heading = {math.degrees(theta):.2f}°")
+```
+
+Now turn it into a function you can call every loop.
+
+```python exercise title="step(x, y, theta, v, omega, dt)" hint="Compute the new x, y and theta with the three lines above, then return them as a tuple (x, y, theta). Use the old theta for x and y."
+import math
+
+def step(x, y, theta, v, omega, dt):
+    # return the new (x, y, theta) after one time step
+    ...
+```
+
+```python tests
+import math
+nx, ny, nt = step(0, 0, 0, 1.0, 0.0, 0.5)
+assert abs(nx - 0.5) < 1e-9 and abs(ny) < 1e-9 and nt == 0, "facing +x at 1 m/s for 0.5 s should move you 0.5 m along x"
+nx, ny, nt = step(1, 1, math.pi / 2, 2.0, 0.0, 0.25)
+assert abs(nx - 1) < 1e-9 and abs(ny - 1.5) < 1e-9, "facing +y (90°) you should move along y only"
+nx, ny, nt = step(0, 0, 0, 1.0, 1.0, 0.1)
+assert abs(nt - 0.1) < 1e-9, "theta should grow by omega * dt"
+assert abs(ny) < 1e-9, "x and y should use the OLD heading, before turning"
+```
+
+```python solution
+import math
+
+def step(x, y, theta, v, omega, dt):
+    new_x = x + v * math.cos(theta) * dt
+    new_y = y + v * math.sin(theta) * dt
+    new_theta = theta + omega * dt
+    return new_x, new_y, new_theta
+```
+
+---
+
+## How small is *small enough*?
+
+This simulated robot drives at 1 m/s while turning at 1 rad/s, so the real one drives a circle of radius 1 m. Each step, the simulation moves in a straight line along its current heading. On a curve, that cuts corners.
+
+<Predict
+  question="With a time step of about 0.5 s, how far from the real robot does the simulation get during one lap, at worst?"
+  min={0}
+  max={100}
+  step={1}
+  unit=" cm"
+  answer={48}
+  tolerance={12}
+  explain="About 48 cm: almost half the circle's radius. Every 0.5 s step is a straight line half a metre long, and the error builds up round the lap."
+/>
+
+<EulerStepper initialDt={0.5} />
+
+Slide dt down. At 0.1 s the worst gap is about 10 cm, at 0.02 s about 2 cm. For this robot the error is roughly proportional to dt: halve the step, halve the error. The price is twice as many steps to compute.
+
+<DeepDive title="Euler, midpoint and better">
+Updating with the values at the start of the step is called the **(forward) Euler method**. Its error per unit of simulated time shrinks in proportion to $dt$, so it's called *first order*. A cheap improvement is to use the heading halfway through the step:
+
+$$
+x \leftarrow x + v\cos\!\left(\theta + \tfrac{1}{2}\omega\,dt\right) dt
+$$
+
+That's the **midpoint method**, a second-order method: halve $dt$ and the error drops by about four. Try it here:
+
+<EulerStepper initialDt={0.5} showMethods />
+
+For the unicycle you can even integrate exactly: at constant $v$ and $\omega$ the robot follows a circular arc of radius $v/\omega$. Physics engines usually use **semi-implicit Euler** (update velocity first, then position with the new velocity), which is still first order but keeps energy from drifting, so simulated springs and pendulums don't blow up.
+</DeepDive>
+
+---
+
+## The whole loop, *in code*
+
+Put everything from this chapter together: a robot that senses where a goal is, thinks about which way to turn, and acts by taking one time step. This is a complete (if simple) robot program.
+
+```python run autorun title="Drive to a goal: sense, think, act"
+import math
+import matplotlib.pyplot as plt
+
+x, y, theta = 0.0, 0.0, math.radians(90)   # start at the origin, facing up
+goal = (4.0, 2.0)
+v, dt = 0.5, 0.1
+xs, ys = [x], [y]
+
+for k in range(300):
+    # sense: where is the goal, from here?
+    dx, dy = goal[0] - x, goal[1] - y
+    if math.hypot(dx, dy) < 0.05:
+        break
+    # think: turn towards it, harder the more we're facing away
+    error = math.atan2(dy, dx) - theta
+    error = math.atan2(math.sin(error), math.cos(error))   # wrap to [-pi, pi]
+    omega = 2.0 * error
+    # act: move for one time step
+    x = x + v * math.cos(theta) * dt
+    y = y + v * math.sin(theta) * dt
+    theta = theta + omega * dt
+    xs.append(x)
+    ys.append(y)
+
+print(f"reached the goal after {k * dt:.1f} s")
+plt.plot(xs, ys, label="robot's path")
+plt.scatter([goal[0]], [goal[1]], marker="x", s=120, label="goal")
+plt.scatter([0], [0], s=40, label="start")
+plt.axis("equal")
+plt.legend()
+plt.title("Go to goal")
+plt.show()
+```
+
+Change the 2.0 in `omega = 2.0 * error` to 0.5, then to 8. A small number turns lazily in a wide arc; a big one snaps round and heads straight there. Choosing that number well is what chapter 5 is about.
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Simulations move time forward in small steps of length **dt**.
+- One step: new value = old value + rate of change × dt. This is the **Euler method**.
+- The **unicycle model** moves a wheeled robot: $x \mathrel{+}= v\cos\theta\,dt$, $y \mathrel{+}= v\sin\theta\,dt$, $\theta \mathrel{+}= \omega\,dt$.
+- Big steps cut corners and drift. Smaller steps are more accurate and cost more computing.
+
+</Recap>
+
+Next: the project. You'll put sensing, deciding and stepping together to park a robot at a wall.

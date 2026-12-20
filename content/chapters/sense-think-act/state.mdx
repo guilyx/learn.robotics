@@ -1,0 +1,155 @@
+## Describe it in *numbers*
+
+To correct its course, a robot needs to know where it is. "Somewhere near the kitchen" won't do. It needs numbers.
+
+For a robot driving on a flat floor, three numbers are enough to say where it is and which way it faces:
+
+- **x**: how far along the floor, in metres,
+- **y**: how far across, in metres,
+- **θ** (theta): its **heading**, the direction it's facing.
+
+Together, these three are the robot's **pose**.
+
+<PoseExplorer />
+
+Move the robot around and turn it. Every possible position and direction on this floor is just a different set of three numbers.
+
+---
+
+## Which way is it *facing*?
+
+Heading needs a convention, or two people will disagree about the same robot. Robotics almost always uses this one:
+
+- θ = 0 means facing along the **x** axis (right, on these drawings).
+- Angles grow **counter-clockwise**: 90° faces along y (up), 180° faces left.
+
+Angles go round in a circle, so 350° and −10° are the same heading. Code usually keeps headings between −180° and 180° to avoid confusion. Keeping an angle in that range is called **wrapping** it.
+
+<Quiz
+  question="A robot faces 170°. It turns 30° counter-clockwise. What heading should it report, kept between −180° and 180°?"
+  options={["200°", "−160°", "160°", "−200°"]}
+  answer={1}
+  feedback={["That's the right direction, but outside the range. Subtract 360°.", null, "That would be a clockwise turn.", "Too far: −200° is outside the range too."]}
+  explain="170° + 30° = 200°, which is the same direction as 200° − 360° = −160°."
+/>
+
+Code works in **radians**, not degrees: a full turn is $2\pi \approx 6.28$ radians, so 180° is $\pi$. Python's `math.radians` and `math.degrees` convert between them.
+
+```python exercise title="wrap(angle)" hint="Use ((angle + 180) % 360) - 180. Python's % always returns a value between 0 and 360 for a positive 360."
+def wrap(angle):
+    # angle is in degrees; return the same direction between -180 (included) and 180 (excluded)
+    ...
+```
+
+```python tests
+assert wrap(200) == -160, "200° should wrap to -160°"
+assert wrap(-190) == 170, "-190° should wrap to 170°"
+assert wrap(45) == 45, "angles already in range shouldn't change"
+assert wrap(720) == 0, "two full turns is facing the same way as 0°"
+```
+
+```python solution
+def wrap(angle):
+    return ((angle + 180) % 360) - 180
+```
+
+---
+
+## A pose isn't *enough*
+
+Here are two robots with exactly the same pose. Press play.
+
+<SameSpotDifferentFuture />
+
+They split up immediately. Robot A drives straight; B is moving faster and turning. Knowing only where they are, you couldn't have predicted where they'd be a second later.
+
+So a robot's **state** is more than its pose. It's the smallest set of numbers that tells you what happens next, given what the robot does. For a wheeled robot that's usually its pose plus how fast it's moving and turning:
+
+$$
+\text{state} = (x,\; y,\; \theta,\; v,\; \omega)
+$$
+
+where **v** is its forward speed (m/s) and **ω** (omega) is how fast it's turning (radians per second).
+
+<KeyIdea>
+The *state* is everything you need to know now to predict what happens next.
+</KeyIdea>
+
+<Analogy title="A photo of a ball">
+A photo of a ball in the air tells you where it is, not where it's going. Is it rising or falling? To predict its path you also need its speed and direction. Position is the photo; state is the photo plus the motion.
+</Analogy>
+
+---
+
+## State *space*
+
+If a state is a list of numbers, you can plot it. A cart on a spring has a two-number state, position and velocity, so one state is one dot on a flat plane. This plane is called the **state space**.
+
+<PhasePortrait />
+
+Drag the cart and let go. As the cart swings, its dot circles the middle, and friction makes the circles shrink into a spiral. Turn friction off and the dot goes round the same loop forever. Every possible history of the cart is some path on this plane.
+
+<DeepDive title="State-space models">
+Most of robotics, and all of control and estimation theory, writes systems in **state-space form**: a state vector $\mathbf{x}$, an input $\mathbf{u}$ (what the robot commands), and a rule for how the state changes:
+
+$$
+\dot{\mathbf{x}} = f(\mathbf{x}, \mathbf{u})
+$$
+
+For the cart, $\mathbf{x} = (p, v)$, and $\dot p = v$, $\dot v = -k p - c v$. When $f$ is linear, $\dot{\mathbf{x}} = A\mathbf{x} + B\mathbf{u}$, and the spiral you just saw is decided by the eigenvalues of $A$: complex ones mean oscillation, negative real parts mean it dies away. The Kalman filter (chapter 6) and the controllers in chapter 5 are all built on this form.
+</DeepDive>
+
+---
+
+## Pointing at a *target*
+
+One calculation comes up in almost every robot: which heading points from the robot to a target? It's the angle of the line between them, which `math.atan2(dy, dx)` gives you. Unlike plain `atan`, it works in every direction and returns radians between −π and π.
+
+```python run title="Which way is the charger?"
+import math
+
+robot = (1.0, 1.0)
+charger = (4.0, 5.0)
+
+dx = charger[0] - robot[0]
+dy = charger[1] - robot[1]
+print(f"distance: {math.hypot(dx, dy):.2f} m")
+print(f"heading to face it: {math.degrees(math.atan2(dy, dx)):.1f} degrees")
+```
+
+```python exercise title="bearing(x, y, tx, ty)" hint="Compute dx = tx - x and dy = ty - y, then return math.degrees(math.atan2(dy, dx))."
+import math
+
+def bearing(x, y, tx, ty):
+    # heading in degrees from the robot at (x, y) towards the target at (tx, ty)
+    ...
+```
+
+```python tests
+assert abs(bearing(0, 0, 5, 0) - 0) < 1e-9, "a target straight along x should be at 0°"
+assert abs(bearing(0, 0, 0, 3) - 90) < 1e-9, "a target straight along y should be at 90°"
+assert abs(bearing(2, 2, 1, 1) - (-135)) < 1e-9, "down and to the left should be -135°"
+assert abs(bearing(1, 1, -2, 1) - 180) < 1e-9, "straight behind along -x should be 180°"
+```
+
+```python solution
+import math
+
+def bearing(x, y, tx, ty):
+    return math.degrees(math.atan2(ty - y, tx - x))
+```
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A robot's **pose** is where it is and which way it faces: $(x, y, \theta)$.
+- Headings start at the x axis and grow **counter-clockwise**. Keep them **wrapped** between −180° and 180°.
+- The **state** adds whatever you need to predict the future, usually speeds: $(x, y, \theta, v, \omega)$.
+- Each state is a point in **state space**; over time the robot traces a path through it.
+
+</Recap>
+
+Next: how a computer moves that state forward in time, one small step at a time.

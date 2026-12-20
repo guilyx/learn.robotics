@@ -1,0 +1,157 @@
+## More than a *machine*
+
+A dishwasher runs the same program whether the plates are clean or filthy. A robot vacuum bumps into a chair leg, backs up and tries another way.
+
+That difference is the whole idea. The dishwasher acts, but it never checks what happened. The vacuum **notices** the world, **decides** what to do about it, and **does** it. Then it notices again.
+
+A **robot** is a machine that senses its surroundings, decides what to do, and acts on the world, over and over in a loop.
+
+No arms or faces required. A vacuum, a self-driving car, a warehouse shelf-mover and a Mars rover are all robots by this definition.
+
+---
+
+## Sense, think, *act*
+
+Every robot in this course runs the same three-part loop:
+
+- **Sense**: measure something about the world, like a distance, a picture or how far the wheels have turned.
+- **Think**: decide what to do next, based on what it measured.
+- **Act**: move a motor, a wheel or a gripper. That changes the world.
+
+<SenseThinkActLoop />
+
+Pick a few robots. The parts change completely, but the loop doesn't.
+
+<KeyIdea>
+A robot is a *loop*: sense, think, act, and back to sense.
+</KeyIdea>
+
+<Analogy title="Walking to a door in the dark">
+Picture walking to a door with your eyes closed. You'd take a step, feel for the wall, adjust, take another step. You're sensing (touch), thinking (a bit left?) and acting (a step), many times. Now open your eyes: the loop is the same, it just has much better sensors.
+</Analogy>
+
+---
+
+## Robot or *not*?
+
+The line between "machine" and "robot" is blurry, and that's fine. What matters is whether the machine closes the loop by itself.
+
+- A **toaster** with a timer acts, but never checks the bread. Not a robot.
+- A **remote-control car** senses nothing and decides nothing: a person does both. Not a robot.
+- A **thermostat** senses the temperature and switches the heating. It closes a loop, but it's usually called a controller, not a robot, because it doesn't move anything in the world.
+
+<Quiz
+  question="Which of these closes the sense–think–act loop by itself?"
+  options={["A remote-control drone flown by a person", "A lawn mower robot that turns when it reaches the boundary wire", "A washing machine on a fixed 40-minute cycle", "An electric scooter"]}
+  answer={1}
+  feedback={["The person senses (with their eyes) and decides. The drone only acts.", null, "It runs a fixed plan. It doesn't check how clean the clothes are.", "The rider does the sensing and deciding."]}
+  explain="The mower senses the wire, decides to turn, and turns. Nobody is in the loop."
+/>
+
+---
+
+## The loop runs *fast*
+
+A robot doesn't run its loop once. It runs it again and again: a robot vacuum about 50 times a second, a factory arm up to 1000 times a second. Each pass is one **loop**, and how many happen per second is the **loop rate**, measured in hertz (Hz).
+
+Between two loops, the robot keeps doing whatever it last decided. If the loop is slow, it reacts late.
+
+<LoopRate initialRate={10} />
+
+Try 1 Hz, then 3 Hz, then 30 Hz. At 1 or 2 Hz the robot steers too hard for too long, swings past the line and loses it. From about 5 Hz it hugs the line within a few centimetres.
+
+<UnderTheHood title="What this robot is actually doing">
+Each loop, the robot measures two things: how far it is to the side of the line (in metres) and how far its heading is from the line's direction (in radians). It sets its turning speed to
+
+$$
+\omega = -16 \times \text{side error} - 6 \times \text{heading error}
+$$
+
+and holds that turning speed until the next loop. That "hold" is the problem: at 1 Hz it keeps turning for a full second on old news. You'll build controllers like this one properly in chapter 5.
+</UnderTheHood>
+
+---
+
+## Sensors and *actuators*
+
+The parts that sense are **sensors**. The parts that act are **actuators**, usually motors.
+
+| Sensors (sense) | Actuators (act) |
+| --- | --- |
+| Camera, lidar (a spinning laser) | Wheel motors |
+| Wheel encoders (count wheel turns) | Joint motors in an arm |
+| IMU (measures turning and acceleration) | Grippers, suction cups |
+| Bump switch, range sensor, GPS | Propellers, steering |
+
+The "think" part is software running on a computer inside the robot. That's the part you'll write in this course.
+
+<UnderTheHood title="Sensing the world vs. sensing yourself">
+Robotics splits sensors into two kinds. **Exteroceptive** sensors measure the outside world: cameras, lidar, range sensors, bump switches. **Proprioceptive** sensors measure the robot itself: wheel encoders, joint angles, motor current, the IMU. Most robots need both. Wheel encoders tell you how far you *think* you've driven; a lidar tells you whether the wall agrees.
+</UnderTheHood>
+
+<Quiz
+  question="A wheel encoder counts how many times a wheel has turned. Which kind of part is it?"
+  options={["A sensor", "An actuator", "Part of the 'think' step"]}
+  answer={0}
+  feedback={[null, "It doesn't move anything. It measures the wheel that the motor moves.", "It doesn't decide anything. It produces a measurement that the 'think' step uses."]}
+  explain="It measures something (wheel rotation), so it's a sensor. The motor that turns the wheel is the actuator."
+/>
+
+---
+
+## The loop *in code*
+
+Here's a robot vacuum in a 5 m corridor, written as the loop itself. Every pass, it senses (did I bump?), thinks (which way now?) and acts (move a little). Run it.
+
+```python run title="A robot vacuum in a corridor"
+position = 3.0     # metres from the left wall
+direction = 1      # +1 means moving right, -1 means left
+speed = 0.5        # metres per second
+dt = 0.5           # seconds per loop
+
+for step in range(18):
+    # sense: the bump switch fires at either wall
+    bumped = position >= 5.0 or position <= 0.0
+    # think: if we bumped, turn around
+    if bumped:
+        direction = -direction
+    # act: drive for one loop
+    position = position + direction * speed * dt
+    print(f"t = {step * dt:4.1f} s   position = {position:.2f} m   {'bump!' if bumped else ''}")
+```
+
+Now you write the "think" step on its own.
+
+```python exercise title="think(bumped, direction)" hint="If bumped is True, return -direction. Otherwise return direction unchanged."
+def think(bumped, direction):
+    # return the new direction (+1 or -1)
+    ...
+```
+
+```python tests
+assert think(False, 1) == 1, "no bump: keep going the same way"
+assert think(True, 1) == -1, "a bump while moving right should turn you left (-1)"
+assert think(True, -1) == 1, "a bump while moving left should turn you right (+1)"
+```
+
+```python solution
+def think(bumped, direction):
+    if bumped:
+        return -direction
+    return direction
+```
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **robot** senses, thinks and acts, in a **loop**.
+- **Sensors** measure; **actuators** move. The "think" step is software.
+- The loop runs many times a second. A slow loop reacts late and can lose control.
+- What makes something a robot is that it closes the loop **by itself**.
+
+</Recap>
+
+Next: what goes wrong when a machine acts without checking, and how measuring fixes it.

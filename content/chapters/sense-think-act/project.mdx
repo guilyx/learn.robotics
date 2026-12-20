@@ -1,0 +1,243 @@
+## Project: Park at the *wall*
+
+<Brief
+  goal="Simulate a robot with a noisy range sensor and slow motors, then write a controller that parks it 0.5 m from a wall."
+  time="20 min"
+  skills={["The sense–think–act loop", "Time steps", "On-off control", "Proportional control"]}
+>
+
+A delivery robot starts 4 m from a wall and has to park with its front exactly 0.5 m from it. It has a range sensor that measures the distance to the wall (with about 1 cm of noise), and motors that can't change speed instantly. You'll build the simulation, then two controllers, and see which one parks properly.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import random
+
+_rng = random.Random(4)
+
+WALL = 4.0        # the wall is 4 m in front of where the robot starts
+STOP_AT = 0.5     # park with the front of the robot 0.5 m from the wall
+MAX_SPEED = 0.8   # m/s, the robot's top speed
+MAX_ACCEL = 1.0   # m/s², how quickly the motors can change speed
+DT = 0.05         # s, the loop runs 20 times a second
+
+def read_range(true_distance):
+    """The range sensor: the true distance plus about 1 cm of noise."""
+    return true_distance + _rng.gauss(0, 0.01)
+```
+
+---
+
+<Milestone n={1} title="Meet the sensor" />
+
+The robot's only view of the world is `read_range`, which returns the distance to the wall in metres. Like every real sensor, it's a little noisy. Ask it five times while the robot is exactly 2 m away.
+
+```python run title="Five readings at 2 m"
+for i in range(5):
+    print(f"reading {i + 1}: {read_range(2.0):.3f} m")
+```
+
+Each reading is off by a centimetre or so, in a random direction. Your controller will have to cope with that. Chapter 6 is all about getting better estimates out of noisy readings like these.
+
+---
+
+<Milestone n={2} title="Move one step" />
+
+Start with the "act" part of the world: one time step of motion along a straight line.
+
+```python exercise title="move(position, speed, dt)" hint="New position = old position + speed × dt."
+def move(position, speed, dt):
+    # return the new position after driving at `speed` for `dt` seconds
+    ...
+```
+
+```python tests
+assert move(0.0, 1.0, 0.5) == 0.5, "1 m/s for 0.5 s should move 0.5 m"
+assert move(2.0, 0.0, 1.0) == 2.0, "at speed 0 you shouldn't move"
+assert abs(move(1.0, 0.4, 0.05) - 1.02) < 1e-12, "0.4 m/s for 0.05 s is 2 cm"
+```
+
+```python solution
+def move(position, speed, dt):
+    return position + speed * dt
+```
+
+---
+
+<Milestone n={3} title="Motors aren't instant" />
+
+The controller can ask for any speed, but the motors can only change speed by `MAX_ACCEL × dt` per step (5 cm/s per step here). Write the function that turns a requested speed into the speed the robot actually gets.
+
+```python exercise title="limit_speed(current, command, max_accel, dt)" hint="The biggest allowed change is max_accel * dt. Work out change = command - current, clamp it between -biggest and +biggest, then add it to current."
+def limit_speed(current, command, max_accel, dt):
+    # move from `current` towards `command`, but by at most max_accel * dt
+    ...
+```
+
+```python tests
+assert abs(limit_speed(0.0, 0.8, 1.0, 0.05) - 0.05) < 1e-12, "from rest, one step can only reach 0.05 m/s"
+assert abs(limit_speed(0.8, 0.0, 1.0, 0.05) - 0.75) < 1e-12, "braking is limited too: 0.8 m/s drops to 0.75"
+assert abs(limit_speed(0.30, 0.32, 1.0, 0.05) - 0.32) < 1e-12, "small changes happen in full"
+assert limit_speed(0.5, 0.5, 1.0, 0.05) == 0.5, "no change requested, no change"
+```
+
+```python solution
+def limit_speed(current, command, max_accel, dt):
+    biggest = max_accel * dt
+    change = command - current
+    change = max(-biggest, min(biggest, change))
+    return current + change
+```
+
+---
+
+<Milestone n={4} title="Close the loop" />
+
+Now the loop itself. `simulate` takes a `controller`, a function that gets the measured distance to the wall and returns a requested speed. Each step:
+
+1. **Sense**: measure the gap with `read_range(WALL - position)`.
+2. **Think**: ask the controller for a speed.
+3. **Act**: limit the speed with `limit_speed`, then `move`.
+
+Record the true gap (`WALL - position`) after every step and return the list.
+
+```python exercise title="simulate(controller, steps=300)" hint="Start with position = 0.0 and speed = 0.0. In the loop: gap = read_range(WALL - position); command = controller(gap); speed = limit_speed(speed, command, MAX_ACCEL, DT); position = move(position, speed, DT); then append WALL - position."
+def simulate(controller, steps=300):
+    position, speed = 0.0, 0.0
+    gaps = []
+    for _ in range(steps):
+        # sense, think, act, then record WALL - position
+        ...
+    return gaps
+```
+
+```python tests
+_g = simulate(lambda gap: 0.0, steps=10)
+assert len(_g) == 10, "return one gap per step"
+assert all(abs(g - WALL) < 1e-12 for g in _g), "a controller that always asks for 0 should never move"
+_g = simulate(lambda gap: 0.4, steps=40)
+assert _g[0] < WALL, "asking for speed should move the robot towards the wall"
+assert all(b < a for a, b in zip(_g, _g[1:])), "driving forwards, the gap should shrink every step"
+assert abs((_g[0] - _g[1]) - 2 * (WALL - _g[0])) < 1e-9, "speed should build up gradually (check you use limit_speed)"
+```
+
+```python solution
+def simulate(controller, steps=300):
+    position, speed = 0.0, 0.0
+    gaps = []
+    for _ in range(steps):
+        gap = read_range(WALL - position)
+        command = controller(gap)
+        speed = limit_speed(speed, command, MAX_ACCEL, DT)
+        position = move(position, speed, DT)
+        gaps.append(WALL - position)
+    return gaps
+```
+
+---
+
+<Milestone n={5} title="On-off control" />
+
+First controller: full speed while the measured gap is bigger than `STOP_AT`, otherwise ask for 0.
+
+```python exercise title="on_off(gap)" hint="Return MAX_SPEED if gap > STOP_AT, else 0.0."
+def on_off(gap):
+    # full speed until we reach the parking distance, then stop
+    ...
+```
+
+```python tests
+assert on_off(3.0) == MAX_SPEED, "far from the wall: full speed"
+assert on_off(0.4) == 0.0, "closer than STOP_AT: ask to stop"
+```
+
+```python solution
+def on_off(gap):
+    if gap > STOP_AT:
+        return MAX_SPEED
+    return 0.0
+```
+
+```python run title="Try it"
+gaps = simulate(on_off)
+print(f"parked {gaps[-1]:.2f} m from the wall (wanted {STOP_AT} m)")
+print(f"that's {abs(gaps[-1] - STOP_AT) * 100:.0f} cm off")
+```
+
+It stops roughly 30 cm too close. The controller only asks to stop once it reaches the mark, and at 0.8 m/s the motors need 32 cm to brake. It's the overshoot from lesson 2, now in code. (The exact number moves by a few centimetres from run to run, depending on which noisy reading crosses the line first.)
+
+---
+
+<Milestone n={6} title="Slow down as you arrive" />
+
+A better idea: ask for a speed **proportional to the error**. Far away, drive fast; close in, creep; at the mark, stop. That's a **proportional controller**:
+
+$$
+\text{speed} = k \times (\text{gap} - \text{STOP\_AT})
+$$
+
+clamped so it never goes below 0 or above `MAX_SPEED`. The number $k$ is the **gain**.
+
+```python exercise title="proportional(gap, k=1.5)" hint="Compute k * (gap - STOP_AT), then clamp: max(0.0, min(MAX_SPEED, value))."
+def proportional(gap, k=1.5):
+    # speed proportional to how far we still have to go
+    ...
+```
+
+```python tests
+assert proportional(4.0) == MAX_SPEED, "far away, the speed should be capped at MAX_SPEED"
+assert abs(proportional(0.7) - 0.3) < 1e-9, "20 cm to go with k = 1.5 should ask for 0.3 m/s"
+assert proportional(0.4) == 0.0, "past the mark, never ask to go faster than 0"
+assert abs(proportional(0.7, k=1.0) - 0.2) < 1e-9, "use the k argument"
+_final = simulate(proportional)[-1]
+assert abs(_final - STOP_AT) < 0.03, f"it should park within 3 cm of 0.5 m, but stopped at {_final:.3f} m"
+```
+
+```python solution
+def proportional(gap, k=1.5):
+    return max(0.0, min(MAX_SPEED, k * (gap - STOP_AT)))
+```
+
+```python run title="Compare the two controllers"
+import matplotlib.pyplot as plt
+
+t = [i * DT for i in range(300)]
+plt.plot(t, simulate(on_off), label="on-off")
+plt.plot(t, simulate(proportional), label="proportional, k = 1.5")
+plt.axhline(STOP_AT, linestyle="--", linewidth=1, label="target gap")
+plt.xlabel("time (s)")
+plt.ylabel("gap to the wall (m)")
+plt.legend()
+plt.title("Parking at the wall")
+plt.show()
+```
+
+The proportional robot glides in and parks within about a centimetre and a half.
+
+---
+
+## You built a *closed-loop* robot
+
+You simulated a robot from scratch and closed the loop around it: a noisy sensor, a decision, motors with limits, all stepped through time. Then you replaced a controller that overshoots with one that slows down as it arrives.
+
+<Recap>
+
+- `move` and `limit_speed` are the **act** part of the world: one time step of physics.
+- `simulate` is the **sense–think–act loop**, the same shape as every robot program.
+- **On-off** control overshoots by about the braking distance.
+- **Proportional** control asks for less as the error shrinks, so it can stop on the mark.
+
+</Recap>
+
+<Stretch>
+
+- Try `simulate(lambda g: proportional(g, k=3))`. It gets there faster, but look at where it stops. Why might a big gain overshoot?
+- Make the sensor noisier (`gauss(0, 0.05)`). Which controller copes better?
+- Add a tired battery: in `simulate`, multiply the speed by 0.8 before calling `move`. Does the proportional controller still park? (That's the power of feedback.)
+- Change `on_off` so it starts braking early enough to stop on the mark, using the braking distance $v^2 / 2a$.
+
+</Stretch>
+
+Next chapter: robots need to know where things are, relative to themselves and to the world. That's frames and transforms.

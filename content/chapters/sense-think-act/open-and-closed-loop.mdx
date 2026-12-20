@@ -1,0 +1,152 @@
+## Acting *blind*
+
+A delivery robot needs to stop at its charging dock, exactly 2 m ahead. The simplest plan: it drives at 0.5 m/s, so drive for 4 seconds and stop.
+
+That plan is **open loop**: the robot decides everything up front and never checks how it's going. On a perfect floor with a full battery, it works.
+
+Floors aren't perfect. Carpet drags on the wheels, a slight slope speeds them up, a tired battery gives a little less push.
+
+<OpenVsClosed />
+
+Try carpet, then downhill, then a low battery. The open-loop robot misses every time. The other one arrives every time, because it does one extra thing: it keeps measuring how far it has to go.
+
+---
+
+## Measure and *correct*
+
+The second robot runs **closed loop**. Every loop it measures where it is, compares that with where it wants to be, and acts on the difference.
+
+That difference has a name you'll see in every chapter: the **error**.
+
+$$
+\text{error} = \text{target} - \text{measurement}
+$$
+
+Using a measurement to correct what you do is called **feedback**. The measurement "feeds back" into the next decision.
+
+<FeedbackDiagram />
+
+<KeyIdea>
+Open loop trusts the plan. Closed loop trusts the *measurement*.
+</KeyIdea>
+
+<Analogy title="Filling a glass">
+Pouring water for a fixed three seconds is open loop: the glass overflows if the tap is stronger today. Watching the water level and stopping near the top is closed loop. You do it without thinking, because your eyes close the loop.
+</Analogy>
+
+---
+
+## On or *off*
+
+The closed-loop robot above used the simplest controller there is: full speed while the error is positive, stop when it reaches zero. That's called **on-off** or **bang-bang** control.
+
+It worked because that robot could stop instantly. Real robots have mass. They need time and distance to brake.
+
+<Predict
+  question="This robot needs 0.25 m to brake from full speed. If it starts braking when the wall is 0.5 m away, how far from the wall does it stop?"
+  min={0}
+  max={0.6}
+  step={0.05}
+  unit=" m"
+  answer={0.25}
+  tolerance={0.03}
+  explain="It starts braking at 0.5 m and slides another 0.25 m, so it stops 0.25 m from the wall. It overshoots the mark by exactly its braking distance."
+/>
+
+<BrakingStop initial={0.5} />
+
+Press Drive to check your guess. Then drag the slider to find where it has to start braking to stop on the mark. On-off control only gets it right if you account for the braking distance yourself. A smarter controller slows down gradually as the error shrinks. You'll write one in this chapter's project.
+
+<UnderTheHood title="Where the 0.25 m comes from">
+Braking at a constant deceleration $a$ from speed $v$ takes a distance
+
+$$
+d = \frac{v^2}{2a}
+$$
+
+Here $v = 1$ m/s and $a = 2$ m/s², so $d = 1 / 4 = 0.25$ m. Double the speed and the braking distance quadruples, which is why fast robots (and cars) must start slowing down much earlier.
+</UnderTheHood>
+
+---
+
+## Both loops, *in code*
+
+Here are both robots on carpet, where the wheels only manage 75% of the speed they're asked for.
+
+```python run title="Open loop vs. closed loop on carpet"
+target = 2.0      # metres to the dock
+dt = 0.1          # seconds per loop
+grip = 0.75       # carpet: the wheels only reach 75% of the commanded speed
+
+# open loop: drive at 0.5 m/s for 4 s, whatever happens
+x = 0.0
+for step in range(40):
+    x = x + 0.5 * grip * dt
+print(f"open loop stops at   {x:.2f} m")
+
+# closed loop: keep driving while the measurement says we're short
+x = 0.0
+while x < target:
+    x = x + 0.5 * grip * dt
+print(f"closed loop stops at {x:.2f} m")
+```
+
+Now write the closed-loop decision yourself: given the measured position and the target, return the speed to drive at.
+
+```python exercise title="command(measured, target)" hint="Return 0.5 when measured is less than target, otherwise 0.0."
+def command(measured, target):
+    # return the speed in m/s: 0.5 while short of the target, 0.0 once there
+    ...
+```
+
+```python tests
+assert command(0.0, 2.0) == 0.5, "far from the dock: drive at 0.5 m/s"
+assert command(1.99, 2.0) == 0.5, "still 1 cm short: keep driving"
+assert command(2.0, 2.0) == 0.0, "at the dock: stop"
+assert command(2.3, 2.0) == 0.0, "past the dock: stop (don't drive further)"
+```
+
+```python solution
+def command(measured, target):
+    if measured < target:
+        return 0.5
+    return 0.0
+```
+
+---
+
+## When open loop is *fine*
+
+Open loop isn't always wrong. It's cheaper (no sensor) and simpler, and it works when the world is predictable and mistakes are cheap.
+
+- A **3D printer** moves its nozzle with stepper motors that turn an exact angle per pulse, on a rigid frame with no surprises. Most printers never measure where the nozzle is.
+- A **microwave** runs for a fixed time. Slightly cold soup is a cheap mistake.
+
+Closed loop earns its cost when the world is uncertain: wheels slip, loads change, people walk in front of the robot.
+
+<Quiz
+  question="A warehouse robot carries shelves of different weights across a smooth floor to exact spots. Open or closed loop?"
+  options={["Open loop: the floor is smooth, so timing is enough", "Closed loop: heavier shelves change how it accelerates and brakes"]}
+  answer={1}
+  feedback={["Smooth floors help, but a heavier load still speeds up and slows down differently. Timing would land it in a different place every trip.", null]}
+  explain="The load changes the robot's behaviour from trip to trip. Measuring its position and correcting is the only way to stop on the exact spot every time."
+/>
+
+<DeepDive title="Feedforward plus feedback">
+Real controllers often combine both. **Feedforward** is the open-loop part: use what you know in advance (the planned speed, the expected load, gravity) to choose a good command. **Feedback** then corrects whatever the plan got wrong. A drone, for example, feeds forward the thrust it expects to need to hover, and uses feedback only for the difference. Good feedforward makes the feedback's job small, which makes the robot faster and smoother. Chapter 5 covers feedback in depth.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Open loop**: decide in advance, never check. Fine when the world is predictable.
+- **Closed loop**: measure, compare with the target, correct. The difference is the **error**.
+- Using measurements to correct actions is **feedback**.
+- **On-off** control is the simplest feedback. With momentum it overshoots, by about the braking distance.
+
+</Recap>
+
+Next: to measure and correct, a robot needs a way to describe where it is. That's its state.
