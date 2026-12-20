@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import clsx from "clsx";
-import { ACTS, CHAPTERS, LEVELS, lessonId, type ChapterMeta } from "@/content/curriculum";
+import { ACTS, CHAPTERS, LEVELS, actNumeral, lessonId, type ChapterMeta } from "@/content/curriculum";
 import { useHydrated, useLevel, useProgress } from "@/lib/progress";
 import { chapterStats } from "./Journey";
 
@@ -27,7 +27,7 @@ export function ChapterOverview({ chapter: ch, available }: { chapter: ChapterMe
 
       <div className="mt-8 animate-fade-up">
         <p className="font-mono text-xs tracking-wider text-ink-3 uppercase">
-          Act {["I", "II", "III"][ch.act - 1]} · {ACTS[ch.act].title} · Chapter {ch.number}
+          Act {actNumeral(ch.act)} · {ACTS[ch.act].title} · Chapter {ch.number}
         </p>
         <h1 className="mt-3 text-4xl font-semibold tracking-tight text-balance text-ink sm:text-6xl">{ch.title}</h1>
         <p className="display mt-3 text-2xl text-signal italic sm:text-3xl">{ch.tagline}</p>

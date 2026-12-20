@@ -55,7 +55,7 @@ export interface LessonMeta {
 export interface ChapterMeta {
   slug: string;
   number: number;
-  act: 1 | 2 | 3;
+  act: Act;
   title: string;
   tagline: string;
   summary: string;
@@ -65,10 +65,18 @@ export interface ChapterMeta {
   lessons: LessonMeta[];
 }
 
-export const ACTS: Record<1 | 2 | 3, { title: string; summary: string }> = {
+export type Act = 1 | 2 | 3 | 4;
+
+export const ACT_ORDER: Act[] = [1, 2, 3, 4];
+
+/** Roman numeral for an act, as shown in the UI. */
+export const actNumeral = (act: Act) => ["I", "II", "III", "IV"][act - 1];
+
+export const ACTS: Record<Act, { title: string; summary: string }> = {
   1: { title: "Bodies in motion", summary: "The loop at the heart of every robot, the frames it lives in, and how joints become reach." },
   2: { title: "Feedback & uncertainty", summary: "Push against error, see through noisy sensors, and work out where you are." },
-  3: { title: "Maps, plans & learning", summary: "Draw the world, find a way through it, and learn what's too hard to write down." },
+  3: { title: "Autonomous navigation", summary: "See the world, map it, plan through it, and drive across it on your own." },
+  4: { title: "The robot zoo", summary: "Wheels, arms, legs and wings, and robots that learn their own skills." },
 };
 
 const L = (slug: string, title: string, summary: string, minutes: number): LessonMeta => ({
@@ -174,6 +182,7 @@ export const CHAPTERS: ChapterMeta[] = [
       L("proportional-control", "Push harder when further", "Proportional control and the gap it leaves.", 8),
       L("integral-and-derivative", "Memory and foresight", "The I fixes the gap; the D calms the overshoot.", 9),
       L("tuning", "Tuning a controller", "Read a step response and pick the gains.", 8),
+      L("beyond-pid", "Beyond PID", "Feedforward, cascades, state feedback and MPC.", 9),
       P("Project: Hover a drone", "Write a PID altitude controller that fights gravity.", 25),
     ],
   },
@@ -213,8 +222,26 @@ export const CHAPTERS: ChapterMeta[] = [
     ],
   },
   {
-    slug: "mapping",
+    slug: "perception",
     number: 8,
+    act: 3,
+    title: "Robot vision",
+    tagline: "Turning pixels into geometry.",
+    summary:
+      "Cameras flatten the world onto a grid of pixels. Learn how a camera projects a scene, how robots recover depth, and how they find the floor, the obstacles and the objects that matter.",
+    concepts: ["Pinhole cameras", "Stereo & depth", "Point clouds", "RANSAC", "Object detection"],
+    skipIf: "you can project points with a pinhole model, compute depth from disparity and fit a plane with RANSAC.",
+    lessons: [
+      L("cameras", "How a camera sees", "Pinhole projection: 3D points onto a 2D image.", 8),
+      L("depth", "Seeing depth", "Two eyes, disparity and point clouds.", 8),
+      L("robust-fitting", "Finding the floor", "Fit lines and planes through messy points with RANSAC.", 8),
+      L("object-detection", "Recognising things", "Boxes, labels and confidence from a learned detector.", 7),
+      P("Project: Spot the obstacles", "Turn a depth image into a point cloud and pick out what's in the way.", 30),
+    ],
+  },
+  {
+    slug: "mapping",
+    number: 9,
     act: 3,
     title: "Mapping",
     tagline: "Drawing the world from what you see.",
@@ -231,7 +258,7 @@ export const CHAPTERS: ChapterMeta[] = [
   },
   {
     slug: "path-planning",
-    number: 9,
+    number: 10,
     act: 3,
     title: "Path planning",
     tagline: "Finding a way from here to there.",
@@ -248,9 +275,99 @@ export const CHAPTERS: ChapterMeta[] = [
     ],
   },
   {
-    slug: "robot-learning",
-    number: 10,
+    slug: "navigation",
+    number: 11,
     act: 3,
+    title: "Autonomous navigation",
+    tagline: "How a mobile robot gets from A to B on its own.",
+    summary:
+      "Warehouse robots, delivery robots and robot vacuums all run the same stack: a map, a position, a route, and a controller that follows it while dodging whatever walks into the way.",
+    concepts: ["Costmaps", "Pure pursuit", "Local planning", "Dynamic window", "Navigation stack"],
+    skipIf: "you can build an inflated costmap, implement pure pursuit and a dynamic-window local planner.",
+    lessons: [
+      L("costmaps", "Costmaps", "Grow obstacles by the robot's size and price every cell.", 7),
+      L("path-following", "Following a path", "Pure pursuit: chase a point a little way ahead.", 8),
+      L("local-planning", "Dodging obstacles", "Try many short moves, keep the best one.", 9),
+      L("navigation-stack", "The navigation stack", "Maps, localization, planners and recovery, working together.", 8),
+      P("Project: Deliver across the warehouse", "Plan, follow and dodge your way to a delivery point.", 35),
+    ],
+  },
+  {
+    slug: "rolling-robots",
+    number: 12,
+    act: 4,
+    title: "Rolling robots",
+    tagline: "Cars, omni wheels and robots that balance.",
+    summary:
+      "Wheels come in many kinds, and each decides how a robot can move. Steer like a car, slide sideways on mecanum wheels, and keep a two-wheeled robot from falling over.",
+    concepts: ["Holonomic vs. not", "Ackermann & the bicycle model", "Mecanum wheels", "Self-balancing"],
+    skipIf: "you know the bicycle model, mecanum kinematics and how a self-balancing robot stays up.",
+    lessons: [
+      L("wheel-types", "Wheels of every kind", "Fixed, caster, omni and mecanum, and what they allow.", 7),
+      L("car-like", "Steering like a car", "The bicycle model and why cars can't move sideways.", 8),
+      L("omnidirectional", "Moving sideways", "Mecanum wheels mix into any direction.", 8),
+      L("balancing", "Balancing on two wheels", "Stay upright by driving under your own centre of mass.", 9),
+      P("Project: Park a car", "Simulate a car-like robot and steer it into a parking space.", 30),
+    ],
+  },
+  {
+    slug: "manipulators",
+    number: 13,
+    act: 4,
+    title: "Manipulators",
+    tagline: "Moving smoothly, carrying loads, getting a grip.",
+    summary:
+      "Knowing the joint angles is only the start. Plan motions that start and stop gently, work out the torque to hold a load, and pick things up without dropping them.",
+    concepts: ["Trajectories", "Velocity profiles", "Torque & gravity", "Grasping", "Pick and place"],
+    skipIf: "you can plan a trapezoidal trajectory, compute gravity torques and explain force closure.",
+    lessons: [
+      L("trajectories", "Smooth moves", "Plan joint motions that start and stop gently.", 8),
+      L("dynamics", "Weight and torque", "How hard each joint must push to hold a load.", 8),
+      L("grasping", "Getting a grip", "Grippers, friction and grasps that hold.", 8),
+      L("pick-and-place", "Pick and place", "See, grasp, move, release: the whole pipeline.", 8),
+      P("Project: Pick and place", "Plan and check a full pick-and-place motion for an arm.", 30),
+    ],
+  },
+  {
+    slug: "legged-robots",
+    number: 14,
+    act: 4,
+    title: "Legged robots",
+    tagline: "Walking is controlled falling.",
+    summary:
+      "Legs go where wheels can't: stairs, rubble, gaps. Keep a robot balanced over its feet, choose a gait, and learn the pendulum trick that decides where to step next.",
+    concepts: ["Support polygon", "Centre of mass", "Gaits", "Inverted pendulum", "Capture point"],
+    skipIf: "you can check static stability, read a gait diagram and compute a capture point.",
+    lessons: [
+      L("why-legs", "Why legs?", "Where wheels fail and legs shine.", 6),
+      L("static-balance", "Staying upright", "Centre of mass and the support polygon.", 8),
+      L("gaits", "Gaits", "Walk, trot, gallop: patterns of footfalls.", 8),
+      L("dynamic-walking", "Walking is falling", "Inverted pendulums and where to put your foot.", 9),
+      P("Project: Catch yourself", "Use the capture point to recover a walking robot from a push.", 30),
+    ],
+  },
+  {
+    slug: "flying-robots",
+    number: 15,
+    act: 4,
+    title: "Flying robots",
+    tagline: "Quadrotors, fixed wings and the craft in between.",
+    summary:
+      "A quadrotor hovers by spinning four propellers and moves by tilting. A plane can't hover but flies far on its wings. VTOL aircraft do both. Learn how each one flies and how it's controlled.",
+    concepts: ["Thrust & mixing", "Cascaded control", "Lift & stall", "Fixed-wing control", "VTOL transition"],
+    skipIf: "you can write a quadrotor's motor mixing and a cascaded position/attitude controller.",
+    lessons: [
+      L("quadrotors", "Four propellers", "Thrust, torque and mixing four motors.", 8),
+      L("flight-control", "Tilt to move", "Cascaded loops: position, attitude, motors.", 9),
+      L("fixed-wing", "Wings", "Lift, stall and control surfaces.", 8),
+      L("vtol", "Hover and cruise", "VTOL aircraft get the best of both, with a tricky transition.", 7),
+      P("Project: Fly a planar quadrotor", "Write a cascaded controller that flies a quadrotor through waypoints.", 30),
+    ],
+  },
+  {
+    slug: "robot-learning",
+    number: 16,
+    act: 4,
     title: "Robots that learn",
     tagline: "When the rules are too hard to write.",
     summary:

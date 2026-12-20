@@ -12,7 +12,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
   title: { default: "learn.robotics — understand robots by building them", template: "%s · learn.robotics" },
   description:
-    "A visual, hands-on course in robotics. From the sense–think–act loop to PID, Kalman filters, SLAM, path planning and robot learning, with simulations you can poke, real Python and a project at the end of every chapter.",
+    "A visual, hands-on course in robotics. From the sense–think–act loop to control, Kalman filters, SLAM, planning and navigation, then wheeled, legged, flying and manipulator robots and robot learning, with simulations you can poke, real Python and a project at the end of every chapter.",
   openGraph: {
     title: "learn.robotics",
     description: "Understand robots by simulating them, poking them and programming them.",

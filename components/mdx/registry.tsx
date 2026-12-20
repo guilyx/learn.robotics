@@ -41,7 +41,13 @@ const CHAPTER_VIZ: Record<string, () => Promise<VizModule>> = {
   "state-estimation": () => import("@/components/viz/state-estimation"),
   localization: () => import("@/components/viz/localization"),
   mapping: () => import("@/components/viz/mapping"),
+  perception: () => import("@/components/viz/perception"),
   "path-planning": () => import("@/components/viz/path-planning"),
+  navigation: () => import("@/components/viz/navigation"),
+  "rolling-robots": () => import("@/components/viz/rolling-robots"),
+  manipulators: () => import("@/components/viz/manipulators"),
+  "legged-robots": () => import("@/components/viz/legged-robots"),
+  "flying-robots": () => import("@/components/viz/flying-robots"),
   "robot-learning": () => import("@/components/viz/robot-learning"),
 };
 

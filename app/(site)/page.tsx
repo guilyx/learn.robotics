@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ACTS, ALL_LESSONS, CHAPTERS } from "@/content/curriculum";
+import { ACTS, ACT_ORDER, ALL_LESSONS, CHAPTERS, actNumeral } from "@/content/curriculum";
 import { HeroRobot } from "@/components/home/HeroRobot";
 import { LevelPicker } from "@/components/journey/LevelPicker";
 import { C } from "@/lib/palette";
@@ -77,8 +77,8 @@ export default function Home() {
               Understand robots by <span className="display text-signal italic">building</span> them.
             </h1>
             <p className="mt-6 max-w-lg text-lg leading-relaxed text-ink-2 sm:text-xl">
-              A hands-on journey from &ldquo;what even is a robot?&rdquo; to how self-driving machines find their way.
-              Every idea is a simulation you can poke. Every chapter ends with a robot you program.
+              A hands-on journey from &ldquo;what even is a robot?&rdquo; to machines that drive, grasp, walk, fly and
+              learn. Every idea is a simulation you can poke. Every chapter ends with a robot you program.
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <Link
@@ -152,17 +152,17 @@ export default function Home() {
           <div className="max-w-2xl">
             <p className="text-xs font-semibold tracking-[0.2em] text-ink-3 uppercase">The journey</p>
             <h2 className="mt-3 text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-              Three acts, <span className="display text-signal italic">one</span> story.
+              Four acts, <span className="display text-signal italic">one</span> story.
             </h2>
           </div>
           <Link href="/learn" className="text-sm font-medium text-ink-2 transition hover:text-ink">
             See the full map →
           </Link>
         </div>
-        <div className="grid gap-3 lg:grid-cols-3">
-          {([1, 2, 3] as const).map((act) => (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {ACT_ORDER.map((act) => (
             <div key={act} className="card p-6">
-              <p className="font-mono text-xs text-ink-3">ACT {["I", "II", "III"][act - 1]}</p>
+              <p className="font-mono text-xs text-ink-3">ACT {actNumeral(act)}</p>
               <p className="mt-2 text-xl font-semibold tracking-tight text-ink">{ACTS[act].title}</p>
               <p className="mt-1 text-sm text-ink-3">{ACTS[act].summary}</p>
               <ol className="mt-6 space-y-1">

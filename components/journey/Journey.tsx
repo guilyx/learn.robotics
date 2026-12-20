@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import clsx from "clsx";
-import { ACTS, ALL_LESSONS, CHAPTERS, LEVELS, lessonId, type ChapterMeta } from "@/content/curriculum";
+import { ACTS, ACT_ORDER, ALL_LESSONS, CHAPTERS, LEVELS, actNumeral, lessonId, type ChapterMeta } from "@/content/curriculum";
 import { useHydrated, useLevel, useProgress } from "@/lib/progress";
 import { LevelPicker } from "./LevelPicker";
 
@@ -39,7 +39,7 @@ export function Journey({ available }: { available: string[] }) {
           From zero to <span className="display text-signal italic">autonomous</span>.
         </h1>
         <p className="mt-4 max-w-xl text-lg text-ink-2">
-          Ten chapters, each ending in something you build. Go in order, or jump to whatever you&apos;re curious about.
+          Sixteen chapters, each ending in something you build. Go in order, or jump to whatever you&apos;re curious about.
         </p>
       </div>
 
@@ -99,10 +99,10 @@ export function Journey({ available }: { available: string[] }) {
 
       {/* acts + chapters */}
       <div className="mt-16 space-y-16">
-        {([1, 2, 3] as const).map((act) => (
+        {ACT_ORDER.map((act) => (
           <section key={act}>
             <div className="mb-6 flex items-baseline gap-4">
-              <span className="font-mono text-xs text-ink-3">ACT {["I", "II", "III"][act - 1]}</span>
+              <span className="font-mono text-xs text-ink-3">ACT {actNumeral(act)}</span>
               <div>
                 <h2 className="text-xl font-semibold tracking-tight text-ink">{ACTS[act].title}</h2>
                 <p className="text-sm text-ink-3">{ACTS[act].summary}</p>

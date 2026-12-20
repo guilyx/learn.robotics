@@ -1,6 +1,6 @@
 # learn.robotics
 
-A minimal, visual, hands-on course in robotics. Learners go from "what even is a robot?" to PID control, Kalman filters, particle-filter localization, SLAM, path planning and robot learning, through short step-by-step lessons, interactive simulations, quick checks, real Python in the browser, and a project at the end of every chapter.
+A minimal, visual, hands-on course in robotics. Learners go from "what even is a robot?" to control, Kalman filters, particle-filter localization, robot vision, SLAM, path planning and autonomous navigation, then wheeled, legged, flying and manipulator robots and robot learning, through short step-by-step lessons, interactive simulations, quick checks, real Python in the browser, and a project at the end of every chapter.
 
 It's the sibling of [learn.ai](https://github.com/guilyx/learn.ai): the same lesson engine, accounts and email platform, a robotics curriculum and its own brand.
 
@@ -14,12 +14,18 @@ Lessons adapt to three levels: **Explorer** (new to robots), **Builder** (has ti
 | | 2. Frames & transforms | Lidar to world |
 | | 3. Forward kinematics | Dead reckoning |
 | | 4. Inverse kinematics | Draw with an arm |
-| **II. Feedback & uncertainty** | 5. Feedback control | Hover a drone |
+| **II. Feedback & uncertainty** | 5. Feedback control (PID and beyond: feedforward, cascades, LQR, MPC) | Hover a drone |
 | | 6. Noise & the Kalman filter | Track a cart |
 | | 7. Localization | Monte Carlo localization |
-| **III. Maps, plans & learning** | 8. Mapping | Map a room |
-| | 9. Path planning | Warehouse route planner |
-| | 10. Robots that learn | Teach a robot to navigate |
+| **III. Autonomous navigation** | 8. Robot vision | Spot the obstacles |
+| | 9. Mapping & SLAM | Map a room |
+| | 10. Path planning | Warehouse route planner |
+| | 11. Autonomous navigation (AMRs) | Deliver across the warehouse |
+| **IV. The robot zoo** | 12. Rolling robots (car-like, mecanum, self-balancing) | Park a car |
+| | 13. Manipulators | Pick and place |
+| | 14. Legged robots | Catch yourself |
+| | 15. Flying robots (quadrotor, fixed-wing, VTOL) | Fly a planar quadrotor |
+| | 16. Robots that learn (RL, imitation, foundation models) | Teach a robot to navigate |
 
 The landing page runs a live particle filter: a robot drives round a room with its laser while a cloud of guesses works out where it is. Learners build one in chapter 7.
 
