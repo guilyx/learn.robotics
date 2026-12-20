@@ -1,0 +1,190 @@
+## The best of *both*
+
+A quadrotor takes off from anywhere and holds still in the air, but it pays for every second with battery. A plane flies far on very little power, but it needs a runway, a catapult or a net, and it can't stop to look at something.
+
+**VTOL** aircraft (vertical take-off and landing) try to have both: take off and land like a multirotor, cruise like a plane. Drone builders use three main designs:
+
+- **Quadplane**: a plane with four extra lift rotors on booms, plus a propeller that pushes it forward.
+- **Tilt-rotor**: rotors that point up to hover and tilt forward to pull the plane along.
+- **Tail-sitter**: the whole aircraft stands on its tail to hover, then pitches over to fly on its wing.
+
+<VtolTypes />
+
+Slide the airspeed up for each one. In all three, the weight passes from the rotors to the wing as the speed grows. At about 10 m/s this wing carries everything.
+
+<UnderTheHood title="The trade-offs, design by design">
+A **quadplane** is the simplest: the lift rotors and the plane's controls are separate, so each part can be borrowed from a proven design, and a failed lift motor doesn't stop the plane from cruising. The cost is that in cruise it carries four idle motors, propellers and booms: extra weight and extra drag, which lower its lift-to-drag ratio.
+
+A **tilt-rotor** uses the same rotors for both jobs, so nothing rides along idle. It needs tilt mechanisms, which add weight and failure points, and its propellers are a compromise: hovering wants big, slowly turning blades, while cruising fast wants a different blade pitch.
+
+A **tail-sitter** has no extra mechanism at all; the propellers on the wing do both jobs and the whole craft rotates. In hover its wing stands upright, like a sail, so gusts push it around, and the transition is a large rotation of the whole aircraft.
+</UnderTheHood>
+
+---
+
+## Handing over the *weight*
+
+The switch from hovering to wing-borne flight is the **transition**. For a quadplane it goes like this:
+
+1. Hover on the lift rotors.
+2. Start the pusher propeller. The craft speeds up while the lift rotors keep it at the same height.
+3. As airspeed grows, the wing makes more lift and the lift rotors can do less.
+4. Once the airspeed is safely above the stall speed, the wing carries everything: shut the lift rotors down. It's now a plane.
+
+Recall from the last lesson that lift grows with airspeed **squared**.
+
+<Predict
+  question="This quadplane's wing carries the whole weight at about 10 m/s. At 5 m/s, what share of the weight does the wing carry (same angle)?"
+  min={0}
+  max={100}
+  step={1}
+  unit="%"
+  answer={25}
+  tolerance={5}
+  explain="About 25%. Half the speed, a quarter of the lift. The rotors still carry three quarters of the weight at half the transition speed."
+/>
+
+<TransitionSim initialCut={10} />
+
+Press **Fly**. The bar shows who's holding the weight. At first it's nearly all rotors. The wing's share grows slowly, then quickly, with the square of the speed. By 10 m/s the wing has nearly all of it, the rotors stop, and the height never changes.
+
+---
+
+## Too *early*
+
+The lift rotors use a lot of power, so it's tempting to shut them down as early as possible. The wing only has enough lift above its **stall speed**, 7.8 m/s for this drone.
+
+<Quiz
+  question="The lift rotors stop at 6 m/s, below the stall speed. What happens?"
+  options={["Nothing: the wing angles up a little and carries the weight", "It sinks, and when the autopilot pulls the nose up to stop the sink, the wing stalls and gives even less lift", "It climbs, because it's lighter without the rotors running"]}
+  answer={1}
+  feedback={["Below the stall speed no angle of attack gives enough lift. Angling up past the critical angle makes it worse.", null, "The rotors' weight doesn't change when they stop. Only their thrust goes."]}
+  explain="Below the stall speed the wing can't hold the weight at any angle. The autopilot asks for more angle, the wing stalls, and the craft drops until the pusher has built up enough speed, if there's enough height left."
+/>
+
+<TransitionSim initialCut={6} />
+
+At 6 m/s the craft hits the ground from 15 m. At 7 m/s, just below the stall speed, it loses 3.7 m of height before the wing catches it. Anything from about 8 m/s upwards is smooth. Real autopilots keep a margin and finish the transition well above the stall speed.
+
+<UnderTheHood title="Why transitions are hard to control">
+It isn't only about lift. In hover, the craft is steered by changing rotor speeds, like a quadrotor. In cruise it's steered by its control surfaces, and those only work with air flowing over them: their effect grows with airspeed squared, like lift. Halfway through, the rotors are winding down and the surfaces are still weak, so the craft has the least control authority exactly when it's changing the most. Autopilots blend the two sets of controls according to airspeed.
+
+PX4, for example, lets you set the airspeed at which to start blending in the fixed-wing controls and the airspeed at which the transition may finish, and it gives up and returns to hover if the transition takes too long. Coming back (the **back-transition**) has its own problem: the craft has to shed its speed, and a plane doesn't brake well.
+</UnderTheHood>
+
+<DeepDive title="This simulation, and real wings">
+The simulated quadplane is the 2 kg drone from the last lesson with a constant 6 N pusher. While the lift rotors run, they hold the height exactly and the wing sits at 6° (lift coefficient 0.79). After they stop, the autopilot sets the angle of attack to give the lift that holds the height, up to 18°, past the stall if it has to; beyond 14° the lift coefficient falls and drag rises. Real transitions are three-dimensional and messier: the lift rotors' downwash changes the airflow over the wing, the pusher's thrust varies with airspeed, and wind gusts change the airspeed by several metres per second in an instant, which is a good reason for a margin.
+</DeepDive>
+
+---
+
+## Endurance or *range*
+
+Two numbers describe how long and how far a drone can fly. **Endurance** is how long it can stay in the air; **range** is how far it can go. Hovering and cruising trade them very differently.
+
+To **hover**, rotors push air down hard enough to carry the full weight. A simple model of an ideal rotor (momentum theory) says the power needed is
+
+$$
+P_{\text{hover}} = \sqrt{\frac{T^3}{2\,\rho\,A}}
+$$
+
+where $T$ is the thrust (the weight) and $A$ is the area swept by the rotors. Bigger rotors move more air more gently, which costs less power. That's why helicopters have huge rotors.
+
+To **cruise**, the wing carries the weight and the propeller only fights drag, which is the weight divided by L/D. Power is force times speed:
+
+$$
+P_{\text{cruise}} = \frac{W\,v}{L/D}
+$$
+
+```python exercise title="hover_power(thrust, area) and cruise_power(weight, v, lift_to_drag)" hint="hover_power: math.sqrt(thrust**3 / (2 * rho * area)). cruise_power: weight * v / lift_to_drag."
+import math
+
+def hover_power(thrust, area, rho=1.225):
+    # ideal power (W) for rotors sweeping `area` m² to make `thrust` N
+    ...
+
+def cruise_power(weight, v, lift_to_drag):
+    # ideal power (W) to fly level at v m/s
+    ...
+```
+
+```python tests
+import math
+assert abs(hover_power(10.0, 0.5) - math.sqrt(1000 / 1.225)) < 1e-9, "hover_power(10, 0.5) should be sqrt(10**3 / (2 * 1.225 * 0.5)) ≈ 28.6 W"
+assert abs(hover_power(20.0, 0.5) / hover_power(10.0, 0.5) - 2 ** 1.5) < 1e-9, "twice the thrust should need 2^1.5 ≈ 2.83 times the power"
+assert hover_power(10.0, 1.0) < hover_power(10.0, 0.5), "bigger rotors (more area) should need less power to hover"
+assert abs(cruise_power(20.0, 15.0, 10.0) - 30.0) < 1e-9, "20 N at 15 m/s with L/D = 10: drag is 2 N, so power is 2 * 15 = 30 W"
+assert abs(cruise_power(20.0, 15.0, 20.0) - 15.0) < 1e-9, "doubling L/D should halve the cruise power"
+```
+
+```python solution
+import math
+
+def hover_power(thrust, area, rho=1.225):
+    return math.sqrt(thrust ** 3 / (2 * rho * area))
+
+def cruise_power(weight, v, lift_to_drag):
+    return weight * v / lift_to_drag
+```
+
+Now compare the two for an imaginary 2 kg craft. Both numbers are ideal; real propellers waste a good share of the power in both cases, so treat the ratio as the lesson, not the watts.
+
+```python run title="An imaginary 2 kg craft: hover or cruise?"
+import math
+
+weight = 2.0 * 9.81
+rotor_area = 4 * math.pi * 0.15 ** 2     # four rotors, 0.3 m across
+p_hover = hover_power(weight, rotor_area)
+p_cruise = cruise_power(weight, v=16.0, lift_to_drag=8.0)
+
+print(f"hover:  {p_hover:5.1f} W, and it goes nowhere")
+print(f"cruise: {p_cruise:5.1f} W at 16 m/s, covering a kilometre every {1000 / 16:.0f} s")
+print(f"hovering costs {p_hover / p_cruise:.1f} times the power of cruising")
+```
+
+The exact numbers depend on the craft, but the shape doesn't: hovering burns power just to stand still, and cruising on a wing turns the same energy into distance. A VTOL drone spends as little time as it can hovering, and its range depends mostly on its wing's L/D, minus whatever its hover hardware costs in weight and drag.
+
+---
+
+## Pick the *craft*
+
+There's no best flying robot, only the best one for the job. A multirotor can hover and is the simplest; a fixed-wing plane is the most efficient but needs room to launch and land; a VTOL can do both and is the most complicated.
+
+<Quiz
+  question="Inspect a bridge for cracks: hold still a metre from the concrete for minutes at a time, in a narrow river valley."
+  options={["Multirotor", "Fixed-wing", "VTOL"]}
+  answer={0}
+  feedback={[null, "A plane can't hold still, and has no room to manoeuvre near the bridge.", "It could hover, but it would carry a wing it never uses, and a wing in hover is a sail in the gusts under a bridge."]}
+  explain="The job is all hovering, close to a structure. A multirotor is built for exactly that, and it's the simplest choice."
+/>
+
+<Quiz
+  question="Map 30 km of pipeline across open farmland, with a big field to launch and land in at each end."
+  options={["Multirotor", "Fixed-wing", "VTOL"]}
+  answer={1}
+  feedback={["It would spend its whole battery holding itself up and might not make it.", null, "It would work, but with room to land, the hover hardware is weight and drag carried all the way for nothing."]}
+  explain="Long, steady cruise is where wings win, and the fields solve the take-off and landing problem."
+/>
+
+<Quiz
+  question="Deliver a parcel 15 km away, landing in a small back garden."
+  options={["Multirotor", "Fixed-wing", "VTOL"]}
+  answer={2}
+  feedback={["15 km each way is a long trip for a multirotor's battery, and a parcel adds weight.", "It can cover the distance but can't land in a garden.", null]}
+  explain="It needs range and a vertical landing. That's what VTOL aircraft are for."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **VTOL** aircraft take off and land vertically and cruise on a wing: **quadplanes**, **tilt-rotors** and **tail-sitters**.
+- The **transition** hands the weight from rotors to wing as the airspeed rises, with lift growing as **speed squared**.
+- Stop the lift rotors **below the stall speed** and the craft sinks, and may stall. Control authority is also weakest mid-transition.
+- **Hovering** costs power to stand still; **cruising** costs power in proportion to speed over **L/D**. Hover for **endurance at a spot**, cruise for **range**.
+
+</Recap>
+
+Next: the project. You'll write the cascaded controller for a planar quadrotor and fly it through a set of waypoints.

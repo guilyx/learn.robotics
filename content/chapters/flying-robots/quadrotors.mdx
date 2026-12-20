@@ -1,0 +1,247 @@
+## Nothing but *propellers*
+
+```python setup
+# The forward model from "The mixer in code", loaded up front so the exercise's tests can use it.
+D = 0.125
+C = 0.016
+
+def wrench(f):
+    fl, fr, rr, rl = f
+    return (fl + fr + rr + rl, D * (fl + rl - fr - rr), D * (rl + rr - fl - fr), C * (fl + rr - fr - rl))
+```
+
+A quadrotor has no wings, no rudder and no flaps. It has four propellers on a frame, and that's all it needs. Climbing, hovering, tilting and turning all come from one thing: changing how fast those four propellers spin.
+
+Each propeller throws air downwards. Push air down and the air pushes back up. That upward push is **thrust**.
+
+<Predict
+  question="Spin a propeller twice as fast. How many times more thrust does it make?"
+  min={1}
+  max={8}
+  step={0.5}
+  unit="×"
+  answer={4}
+  tolerance={0.5}
+  explain="Four times. Twice the speed throws twice as much air each second, and throws it twice as hard. Thrust grows with the square of the speed."
+/>
+
+<PropThrust initialRpm={2000} />
+
+Press "Double speed": from 2000 rpm to 4000 rpm the thrust goes from 0.40 N to 1.60 N. A 1 kg quadrotor weighs 9.81 N, so each of its four propellers has to make 2.45 N to hold it up. This propeller needs about 4950 rpm for that.
+
+<UnderTheHood title="Why the square?">
+A propeller pushes a column of air downwards. Spin it twice as fast and it moves twice as much air per second, and it speeds up each bit of that air twice as much. Thrust is the product of the two, so it grows four times. As a formula,
+
+$$
+f = k_f\,\omega^2
+$$
+
+where $\omega$ is the propeller's speed and $k_f$ depends on the propeller and the air. In this lesson's model $k_f$ is 0.1 N per (1000 rpm)², which is about $9.1 \times 10^{-6}$ N·s² with $\omega$ in radians per second. Real values come from a thrust stand: bolt the motor to a scale and sweep the speed.
+
+The same air drag that makes thrust also resists the spin, so the motor must keep pushing the propeller round. The propeller pushes back on the motor with a **reaction torque** $k_m \omega^2$, the "twist on the arm" in the picture. Both grow with $\omega^2$, so the twist is a fixed fraction of the thrust: here 0.016 N·m per newton, about 0.039 N·m at hover.
+</UnderTheHood>
+
+---
+
+## Up, down and *tilt*
+
+Add the four thrusts and you get the **total thrust**. If it's more than the weight, the quadrotor climbs. Less, and it sinks. Equal, and it hovers.
+
+Now make one side push harder than the other. Speed up the two left motors and slow the two right ones by the same amount. The total doesn't change, so the craft neither climbs nor sinks, but the left side rises and it tips over to the right. Tipping sideways is **roll**. Do the same front to back and the nose dips or rises: that's **pitch**.
+
+<QuadMixer initialMode="motors" />
+
+Push the two left motors up to about 2.8 N and pull the two right ones down to about 2.1 N. The total stays near 9.81 N and the craft tips right. Then try making all four bigger at once: it climbs, without tipping.
+
+<Quiz
+  question="A hovering quadrotor needs to tip its nose down. Which motors should speed up?"
+  options={["The two front motors", "The two rear motors", "The two left motors", "All four"]}
+  answer={1}
+  feedback={["Faster front motors lift the nose. You want the opposite.", null, "That tips it to the right, not forward.", "That makes it climb. It stays level."]}
+  explain="Faster rear motors lift the back, so the nose goes down. To keep the height, the front two slow down by the same amount."
+/>
+
+---
+
+## The *twist*
+
+There's a catch. A motor spins its propeller through the air, and the air resists. The motor keeps pushing the propeller round, so the propeller pushes back on the motor and twists the whole craft the other way. A propeller spinning clockwise twists the body counter-clockwise.
+
+One propeller would spin the whole drone like a top. So a quadrotor pairs them up. Seen from above, the front-left and rear-right propellers spin clockwise, and the front-right and rear-left spin counter-clockwise. At hover the four twists cancel.
+
+That catch turns into a feature: it's how a quadrotor turns on the spot, called **yaw**. Speed up the clockwise pair and slow the counter-clockwise pair by the same amount. Total thrust stays the same, the tilts cancel (each pair sits on a diagonal), and the twists no longer balance, so the body turns.
+
+<Analogy title="A drill and a stubborn screw">
+Drive a screw into hard wood and the drill twists your wrist the other way. A propeller is a screw in the air. The harder it bites, the harder it twists whatever is holding it.
+</Analogy>
+
+<Quiz
+  question="You want the quadrotor to turn left, counter-clockwise seen from above. Which pair speeds up?"
+  options={["The clockwise pair: front-left and rear-right", "The counter-clockwise pair: front-right and rear-left", "The front pair"]}
+  answer={0}
+  feedback={[null, "Those twist the body clockwise, which turns it right.", "That tips the nose up. It doesn't turn the craft."]}
+  explain="Clockwise propellers twist the body counter-clockwise. Make them work harder than the other pair and the body turns left."
+/>
+
+The twist is weak. In this model each newton of thrust brings 0.016 N·m of twist, while the same newton pushing 0.125 m from the centre tilts the craft with 0.125 N·m, about eight times as much. Quadrotors tilt fast and turn slowly.
+
+---
+
+## Signs *first*
+
+To turn commands into motor speeds, you need to agree which way is positive. This course uses the same convention as ROS: **x forward, y left, z up**, and rotations follow the right-hand rule (point your right thumb along an axis; your fingers curl the positive way).
+
+- **Roll** (about x): positive lifts the left side, so the craft tips **right**.
+- **Pitch** (about y): positive lifts the tail, so the **nose goes down**.
+- **Yaw** (about z): positive turns **left**, counter-clockwise from above, the same way a heading angle grows everywhere else in this course.
+
+Each command adds to some motors and takes from others:
+
+| Motor | Spin (from above) | Thrust | Roll | Pitch | Yaw |
+| --- | --- | --- | --- | --- | --- |
+| front-left | clockwise | + | + | − | + |
+| front-right | counter-clockwise | + | − | − | − |
+| rear-right | clockwise | + | − | + | + |
+| rear-left | counter-clockwise | + | + | + | − |
+
+Turning four commands into four motor thrusts like this is called **mixing**, and the code that does it is the **mixer**. Every flight controller has one.
+
+<QuadMixer initialMode="commands" />
+
+Give it a roll of +0.20 N·m: the left motors go up by 0.4 N each, the right ones down by 0.4 N, and only the roll bar moves. Now pull the thrust down to about 3 N and add a big roll. The right motors would need less than nothing, so they stop at zero: the craft gets less roll than you asked for, and more thrust than you wanted.
+
+<DeepDive title="Other conventions, and running out of motor">
+Aircraft people usually use **x forward, y right, z down**, as PX4 does. Roll means the same there (positive drops the right wing), but positive pitch is nose **up** and positive yaw turns **right**. Motor numbering differs between flight-control programs too. Before you trust a mixer, give it a small roll command with the propellers off and check which motors speed up.
+
+When a command asks a motor for more than it has, or less than nothing, the mixer has to give something up. Flight controllers usually sacrifice yaw first and keep roll and pitch, because a slow turn is harmless and losing your tilt control is not. Some (Betaflight's "air mode", for example) also raise or lower all four motors together to make room, trading a little thrust for full control.
+</DeepDive>
+
+---
+
+## The mixer *in code*
+
+First, the physics in the forward direction: four motor thrusts in, total thrust and three torques out. Each torque is a sum of force × distance from the centre.
+
+```python run title="From four motors to thrust and torques"
+D = 0.125    # m: each motor sits 0.125 m forward or back, and 0.125 m left or right, of the centre
+C = 0.016    # m: twist per newton of thrust (propeller drag)
+
+def wrench(f):
+    fl, fr, rr, rl = f                    # front-left, front-right, rear-right, rear-left
+    thrust = fl + fr + rr + rl
+    roll = D * (fl + rl - fr - rr)        # left side minus right side
+    pitch = D * (rl + rr - fl - fr)       # rear minus front
+    yaw = C * (fl + rr - fr - rl)         # clockwise props minus counter-clockwise
+    return thrust, roll, pitch, yaw
+
+hover = 9.81 / 4
+print("hover:      ", [round(x, 3) for x in wrench([hover, hover, hover, hover])])
+print("left faster:", [round(x, 3) for x in wrench([hover + 0.4, hover - 0.4, hover - 0.4, hover + 0.4])])
+```
+
+The mixer goes the other way. Use the sign table: each motor gets a quarter of the thrust, plus or minus its share of each torque. Each torque command is shared by four motors at distance `D` (or `C` for yaw), so each motor's share is `roll / (4 * D)`, and so on.
+
+```python exercise title="mix(thrust, roll, pitch, yaw)" hint="Work out t = thrust / 4, r = roll / (4 * D), p = pitch / (4 * D), y = yaw / (4 * C). Then front-left = t + r - p + y; copy the signs for the other three from the table."
+def mix(thrust, roll, pitch, yaw):
+    # return (front_left, front_right, rear_right, rear_left) thrusts in newtons
+    ...
+```
+
+```python tests
+_m = mix(9.81, 0, 0, 0)
+assert len(_m) == 4, "return four thrusts: front-left, front-right, rear-right, rear-left"
+assert all(abs(x - 9.81 / 4) < 1e-9 for x in _m), "with no torques, each motor should get a quarter of the thrust"
+_m = mix(9.81, 0.2, 0, 0)
+assert _m[0] > _m[1] and _m[3] > _m[2], "a positive roll should speed up the LEFT motors (front-left and rear-left)"
+_m = mix(9.81, 0, 0.2, 0)
+assert _m[2] > _m[1] and _m[3] > _m[0], "a positive pitch (nose down) should speed up the REAR motors"
+_m = mix(9.81, 0, 0, 0.05)
+assert _m[0] > _m[1] and _m[2] > _m[3], "a positive yaw (turn left) should speed up the clockwise pair: front-left and rear-right"
+for _cmd in [(9.81, 0.2, -0.1, 0.05), (12.0, -0.3, 0.25, -0.08), (5.0, 0.0, 0.0, 0.1)]:
+    _back = wrench(mix(*_cmd))
+    assert all(abs(a - b) < 1e-9 for a, b in zip(_back, _cmd)), f"wrench(mix{_cmd}) should give back {_cmd}, but gave {tuple(round(x, 4) for x in _back)}"
+```
+
+```python solution
+def mix(thrust, roll, pitch, yaw):
+    t = thrust / 4
+    r = roll / (4 * D)
+    p = pitch / (4 * D)
+    y = yaw / (4 * C)
+    return (t + r - p + y, t - r - p - y, t - r + p + y, t + r + p - y)
+```
+
+Check it numerically: mix a command, run the result back through the physics, and you should get the command back. Then turn each thrust into a motor speed with $\omega = 1000\sqrt{f / 0.1}$ rpm.
+
+```python run title="Round trip, then motor speeds"
+import math
+
+command = (9.81, 0.2, 0.0, 0.0)          # hover thrust, roll right
+motors = mix(*command)
+print("motor thrusts (N):", [round(f, 3) for f in motors])
+print("back through the physics:", [round(x, 3) for x in wrench(motors)])
+print("motor speeds (rpm):", [round(1000 * math.sqrt(f / 0.1)) for f in motors])
+```
+
+The left motors spin at about 5340 rpm and the right ones at about 4530 rpm. Notice that a ±0.4 N change in thrust isn't a symmetric change in speed: because thrust goes with speed squared, slowing down by 0.4 N takes more rpm than speeding up by 0.4 N.
+
+<UnderTheHood title="The mixer is a matrix inverse">
+Write the four thrusts as a vector $\mathbf{f}$. The forward physics is a matrix:
+
+$$
+\begin{bmatrix} T \\ \tau_x \\ \tau_y \\ \tau_z \end{bmatrix}
+=
+\begin{bmatrix}
+1 & 1 & 1 & 1 \\
+d & -d & -d & d \\
+-d & -d & d & d \\
+c & -c & c & -c
+\end{bmatrix}
+\mathbf{f}
+$$
+
+The mixer is its inverse. The rows are at right angles to each other, so the inverse is the transpose with each column divided by that row's squared length ($4$, $4d^2$, $4d^2$, $4c^2$). That's exactly the `/ 4`, `/ (4 * D)` and `/ (4 * C)` in your code. Hexacopters and odd layouts get a 4 × 6 matrix with no exact inverse; flight controllers use the pseudo-inverse instead.
+</UnderTheHood>
+
+---
+
+## It can't go *sideways*
+
+Four propellers, but a rigid body in 3D can move in six ways: forward, sideways, up, and three ways of turning. All four propellers push along the craft's own "up". None of them can push sideways.
+
+So to move sideways, a quadrotor first **tilts**, and then part of its thrust points sideways. Tilt right, and the thrust pulls it right. A robot that has fewer independent controls than ways to move is called **underactuated**.
+
+<TiltVector initialTilt={20} />
+
+At 20° with the thrust unchanged, it speeds up sideways at 3.36 m/s², but only part of the thrust is still holding it up, so it sinks at 0.59 m/s². Switch the thrust to "Enough to hold height": 106% of the weight in thrust keeps it level, and the sideways push grows to 3.57 m/s². At 45° it needs 141% and accelerates sideways at a full 9.81 m/s².
+
+<KeyIdea>
+A quadrotor can't push sideways. To move, it has to *tilt* first.
+</KeyIdea>
+
+<Quiz
+  question="A hovering quadrotor is told to move 2 m to the right. What happens first?"
+  options={["The right motors speed up and it slides right, staying level", "It tilts right, then its thrust carries it right", "All four motors speed up and it drifts right"]}
+  answer={1}
+  feedback={["Faster right motors tip it to the LEFT, and either way the thrust still points up, not sideways.", null, "That only makes it climb. The thrust is still straight up."]}
+  explain="The only way to get a sideways push is to point some of the thrust sideways, so it rolls first. To stop at the target it has to tilt the other way to brake."
+/>
+
+<DeepDive title="Four inputs are enough: differential flatness">
+Being underactuated sounds like a weakness, but for a quadrotor it's tidy. Mellinger and Kumar (2011) showed that its position $(x, y, z)$ and its yaw angle are **flat outputs**: pick any smooth path for those four, and the tilt, thrust and motor speeds needed to fly it follow by differentiating the path. The thrust vector must equal $m(\ddot{\mathbf{p}} + g\,\hat{\mathbf{z}})$, which fixes the tilt; differentiate twice more and you get the angular accelerations, so the torques. That's why quadrotor planners work in position and yaw only, and why smooth paths (minimum-snap trajectories) matter: a jump in acceleration would ask for an instant change of tilt.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- Each propeller makes **thrust** that grows with the **square** of its speed, plus a small **twist** the other way to its spin.
+- **Total thrust** climbs or sinks. Differences between sides **roll** or **pitch** the craft. Differences between the clockwise and counter-clockwise pairs **yaw** it.
+- The **mixer** turns (thrust, roll, pitch, yaw) into four motor thrusts. Agree on a sign convention first, then check it numerically.
+- A quadrotor is **underactuated**: it can't push sideways, so it tilts to move.
+
+</Recap>
+
+Next: tilting to move is a job for two controllers, one inside the other.

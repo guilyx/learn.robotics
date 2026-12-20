@@ -1,0 +1,214 @@
+## A quadrotor *flattened*
+
+To see how a quadrotor is controlled, look at it from the front and forget the third dimension. What's left is a **planar quadrotor**: two rotors on a bar, moving left and right, up and down, and tilting. Its state is
+
+- **y**: how far right it is, in metres,
+- **z**: its height, in metres,
+- **φ** (phi): its tilt, counter-clockwise positive, like every angle in this course,
+
+plus the speed of each. It has two inputs: the **total thrust** T of both rotors, and a **torque** τ from making one rotor push harder than the other.
+
+Each time step, the thrust pushes along the craft's own "up", gravity pulls down, and the torque spins it:
+
+$$
+\ddot y = -\frac{T}{m}\sin\varphi, \qquad
+\ddot z = \frac{T}{m}\cos\varphi - g, \qquad
+\ddot\varphi = \frac{\tau}{I}
+$$
+
+In words: sideways acceleration is the sideways part of the thrust, upward acceleration is the upright part minus gravity, and the torque changes the spin. Because φ is counter-clockwise, leaning **right** is a **negative** φ, which is where the minus sign comes from.
+
+```python run title="Lean 10° right and hold it, at hover thrust"
+import math
+
+m, g, dt = 1.0, 9.81, 0.01
+y, z, vy, vz = 0.0, 2.0, 0.0, 0.0
+phi = math.radians(-10)     # leaning 10° to the right
+T = m * g                   # thrust that would hover if it were level
+
+for k in range(200):        # 2 seconds
+    ay = -T / m * math.sin(phi)
+    az = T / m * math.cos(phi) - g
+    y, z = y + vy * dt, z + vz * dt
+    vy, vz = vy + ay * dt, vz + az * dt
+
+print(f"after 2 s: {y:.2f} m to the right, height {z:.2f} m (started at 2.00 m)")
+```
+
+A steady 10° lean carries it about 3.4 m sideways in 2 s, and it loses 30 cm of height, because only part of the thrust is still holding it up. A controller has to fix both.
+
+---
+
+## Two loops, one inside the *other*
+
+You can't command a quadrotor's position directly. You command thrust and torque; the torque changes the tilt; the tilt points the thrust; the thrust moves it. So the controller is split in two, one feeding the other. This is called a **cascade**:
+
+1. The **outer loop** (position) looks at where the craft is and where it should be, and decides the acceleration it wants, like any PD controller. It turns that acceleration into a **tilt to ask for** and a **thrust**.
+2. The **inner loop** (attitude, meaning orientation) looks at the tilt the outer loop asked for and the tilt the craft actually has, and decides the **torque**.
+3. The mixer turns thrust and torque into rotor speeds.
+
+The outer loop treats the inner one as a servant: "lean 20° right, please". It doesn't care how; it assumes it happens.
+
+<KeyIdea>
+The outer loop decides the *tilt*. The inner loop makes it happen.
+</KeyIdea>
+
+<Analogy title="A manager and a driver">
+A manager plans the route ("turn right at the next junction") and the driver handles the steering wheel. The manager decides less often and thinks about the big picture. If the driver were slower to react than the manager is to change their mind, the car would never go where either of them intended.
+</Analogy>
+
+You met this pattern in the Feedback control chapter's "Beyond PID" lesson. Here it's not optional: there is no way to push a quadrotor sideways except through its tilt.
+
+---
+
+## From acceleration to *tilt*
+
+Say the outer loop wants an acceleration $a_y$ sideways and $a_z$ up. The thrust has to cancel gravity and provide that acceleration, so the thrust vector must be
+
+$$
+T\,(-\sin\varphi,\ \cos\varphi) = m\,(a_y,\ a_z + g)
+$$
+
+That fixes both the tilt and the thrust: the tilt is the direction of the arrow on the right, and the thrust is its length.
+
+$$
+\varphi = \operatorname{atan2}(-a_y,\ g + a_z), \qquad T = m\sqrt{a_y^2 + (g + a_z)^2}
+$$
+
+```python exercise title="tilt_and_thrust(ay, az, m=1.0, g=9.81)" hint="phi = math.atan2(-ay, g + az) and T = m * math.hypot(ay, g + az). Return (phi, T)."
+import math
+
+def tilt_and_thrust(ay, az, m=1.0, g=9.81):
+    # return (phi in radians, total thrust in newtons) that give acceleration (ay, az)
+    ...
+```
+
+```python tests
+import math
+_phi, _T = tilt_and_thrust(0.0, 0.0)
+assert abs(_phi) < 1e-12 and abs(_T - 9.81) < 1e-9, "no acceleration wanted: stay level with thrust m*g = 9.81 N"
+_phi, _T = tilt_and_thrust(9.81, 0.0)
+assert abs(_phi + math.pi / 4) < 1e-9, f"1 g to the right needs a 45° lean to the right (phi = -0.785), got {_phi:.3f}"
+assert abs(_T - 9.81 * math.sqrt(2)) < 1e-9, "1 g sideways needs sqrt(2) times the hover thrust"
+_phi, _T = tilt_and_thrust(-2.0, 1.0)
+assert _phi > 0, "accelerating LEFT needs a positive (counter-clockwise) tilt"
+assert abs(-_T * math.sin(_phi) - (-2.0)) < 1e-9 and abs(_T * math.cos(_phi) - (1.0 + 9.81)) < 1e-9, "the thrust vector should equal m * (ay, az + g)"
+_phi, _T = tilt_and_thrust(0.0, 2.0, m=2.0)
+assert abs(_T - 2.0 * 11.81) < 1e-9, "use the mass m: climbing at 2 m/s² with 2 kg needs 23.62 N"
+```
+
+```python solution
+import math
+
+def tilt_and_thrust(ay, az, m=1.0, g=9.81):
+    phi = math.atan2(-ay, g + az)
+    T = m * math.hypot(ay, g + az)
+    return phi, T
+```
+
+```python run title="How much lean for how much acceleration?"
+import math
+
+for ay, az in [(1.0, 0.0), (3.0, 0.0), (9.81, 0.0), (0.0, 3.0), (3.0, 3.0)]:
+    phi, T = tilt_and_thrust(ay, az)
+    print(f"ay = {ay:5.2f}, az = {az:4.1f} m/s²  ->  lean {-math.degrees(phi):5.1f}° right, thrust {T / 9.81 * 100:4.0f}% of the weight")
+```
+
+A gentle 1 m/s² needs under 6° of lean. To accelerate sideways at a full 1 g, it leans 45° and needs 41% more thrust than hovering. Real flight controllers also cap the tilt (often somewhere around 30° to 45°) so the craft never leans so far that it can't hold its height.
+
+---
+
+## Fly the *cascade*
+
+Here's the whole cascade flying a planar quadrotor. The orange dashed outline is the tilt the outer loop is asking for; the solid one is the craft. The chart underneath shows both tilts over the last 6 seconds. Each loop has a **speed**: roughly how quickly it reacts (its natural frequency, in radians per second).
+
+<Quiz
+  question="Right now the tilt loop is six times faster than the position loop. Slow the tilt loop down until it's only twice as fast. What do you expect?"
+  options={["It gets there just as well, a little later", "It swings past the target and back, and the swinging doesn't die away", "It can't lift off"]}
+  answer={1}
+  feedback={["A slower inner loop doesn't only add a delay. The outer loop keeps acting on tilts that haven't happened yet.", null, "Height is handled by the thrust, not by the tilt loop, so it still flies."]}
+  explain="The outer loop asks for a lean, the lean arrives late, and by then the craft has already built up speed. Then it asks for the opposite lean, which also arrives late. Try it below."
+/>
+
+<CascadeFlight initialInner={12} initialOuter={2} />
+
+Press **Hop**. With the tilt loop at 12 rad/s, six times the position loop, the craft leans hard, flies 4 m, leans back to brake and settles in about 2 s, overshooting by 2 cm.
+
+Now slow the tilt loop and hop again. At 6 rad/s (three times faster) it overshoots by 25 cm. At 5, by more than 70 cm, and it takes over 7 s to settle. At 4, twice the position loop, it never settles: it keeps rocking between about 5.3 m and 6.7 m. At 2 it flies off the screen. Watch the chart: the solid tilt trails further and further behind the dashed one.
+
+---
+
+## Why the inner loop must be *faster*
+
+The outer loop was designed as if the tilt it asks for arrives instantly. If the inner loop is fast, that's nearly true, and the outer loop behaves like the simple PD controller it was meant to be.
+
+If the inner loop is slow, every request arrives late. By the time the craft is leaning the way the outer loop wanted, it has already picked up too much speed, so the outer loop asks for the opposite lean, which also arrives late. Late corrections are how oscillations start, the same way the slow loop rate made the line-follower in the first chapter swing off its line.
+
+A common rule of thumb is to make each inner loop at least five to ten times faster than the loop around it. Then each loop can be tuned on its own: tune the inner loop first, then treat it as perfect and tune the outer one.
+
+<UnderTheHood title="What this simulation runs">
+The craft is 1 kg with $I = 0.01$ kg·m², simulated in steps of 2 ms. The outer loop is a PD controller on position with speed $\omega_o$ and damping ratio 0.8:
+
+$$
+a_y = \omega_o^2 (y^* - y) - 1.6\,\omega_o\,\dot y
+$$
+
+and the same for $z$. That acceleration becomes a tilt and a thrust with your `tilt_and_thrust` (the tilt capped at 35°; the thrust then set to $m(g + a_z)/\cos\varphi^*$ so it holds its height even when the tilt is capped). The inner loop is a PD controller on tilt with speed $\omega_i$ and damping ratio 0.7:
+
+$$
+\tau = I\left(\omega_i^2 (\varphi^* - \varphi) - 1.4\,\omega_i\,\dot\varphi\right)
+$$
+
+Each rotor's thrust is limited to between 0 and 9.81 N. The "speed" sliders set $\omega_o$ and $\omega_i$.
+</UnderTheHood>
+
+<DeepDive title="Time-scale separation, and real autopilots">
+Linearise around hover ($\sin\varphi \approx \varphi$) and model the inner loop as the second-order response $\varphi = \frac{\omega_i^2}{s^2 + 2\zeta_i\omega_i s + \omega_i^2}\varphi^*$. With $\varphi^* = -a_y/g$ and the PD outer loop, the sideways motion has the characteristic polynomial
+
+$$
+s^4 + 2\zeta_i\omega_i s^3 + \omega_i^2 s^2 + 2\zeta_o\omega_o\omega_i^2 s + \omega_o^2\omega_i^2
+$$
+
+Its roots depend only on the ratio $\omega_i/\omega_o$. With the damping ratios used here, the Routh–Hurwitz test says it's unstable when the inner loop is less than about twice as fast as the outer one, which matches what you saw (the tilt cap turns the growing swing into a steady one). Formally, cascades rest on **singular perturbation** theory: when the inner dynamics are fast enough, the outer loop sees them as an instant, and stability of each loop on its own then implies stability of the whole.
+
+Real autopilots stack more loops. PX4's multicopter controller, for example, runs position → velocity → attitude → angular rate → mixer, each loop feeding the next. The innermost rate loop typically runs hundreds or thousands of times a second; the position loop tens of times a second.
+</DeepDive>
+
+---
+
+## Knowing your *tilt*
+
+The inner loop needs the craft's tilt and how fast it's changing, many times a second. No sensor measures tilt directly. A flight controller has an **IMU**: a gyroscope that measures turning rate and an accelerometer that measures acceleration.
+
+- The **gyro** gives the tilt rate directly, quickly and with little noise. Add it up over time and you get the tilt, but small errors add up too: the estimate **drifts**.
+- The **accelerometer** feels which way is "down" when the craft isn't accelerating. It doesn't drift, but it's noisy and is fooled by every acceleration.
+
+This is exactly the job of the **complementary filter** from the Noise & Kalman filter chapter: trust the gyro over short times and let the accelerometer slowly pull the estimate back towards "down". The tilt it outputs is what the inner loop calls φ.
+
+<Quiz
+  question="Why not just add up the gyro's turning rate to get the tilt?"
+  options={["The gyro is too slow for the inner loop", "Small errors in the rate add up, so the tilt estimate drifts away over time", "Gyros only work when the craft is level"]}
+  answer={1}
+  feedback={["Gyros are the fastest sensor on board; that's why they're used.", null, "A gyro measures turning at any angle."]}
+  explain="A tiny bias, say 0.5° per second, becomes 30° after a minute. The accelerometer's sense of down is what stops that drift."
+/>
+
+<DeepDive title="What an accelerometer really feels on a quadrotor">
+An accelerometer measures **specific force**: every force except gravity, divided by mass. On a quadrotor in flight that's mostly thrust, which always points along the craft's own up. So an ideal quadrotor's accelerometer reads "straight down the body" whatever the tilt, plus a small part from air drag. It only agrees with gravity when the craft isn't accelerating, which is near enough true on average, because a quadrotor can't keep accelerating in one direction for long. That's why a complementary filter that trusts the accelerometer only gently, over seconds, still works. Leishman, Macdonald, Beard and McLain (2014) showed that modelling the rotor drag turns those small sideways readings into a measurement of velocity, and most autopilots now fuse the IMU with GPS or camera data in an extended Kalman filter.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **planar quadrotor** has state $(y, z, \varphi)$ and their speeds, and two inputs: total thrust and torque.
+- It's flown by a **cascade**: the outer position loop picks an acceleration, which becomes a **tilt and a thrust**; the inner attitude loop turns tilt error into **torque**.
+- The tilt and thrust come from making the thrust vector equal $m(a_y, a_z + g)$.
+- The inner loop must be much **faster** than the outer one, or the craft swings and can go unstable.
+- The tilt the inner loop uses comes from an **IMU**, blended by a complementary or Kalman filter.
+
+</Recap>
+
+Next: aircraft that don't hover at all, and fly on wings instead.

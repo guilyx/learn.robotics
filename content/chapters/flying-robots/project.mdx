@@ -1,0 +1,449 @@
+## Project: Fly a planar *quadrotor*
+
+<Brief
+  goal="Write a cascaded controller that flies a planar quadrotor through a list of waypoints, within its tilt and thrust limits."
+  time="30 min"
+  skills={["Planar quadrotor dynamics", "Feedforward", "PD control", "Cascaded loops", "Checking limits"]}
+>
+
+A 1 kg quadrotor, seen from the front, has to fly through five waypoints in order. You'll write its physics, then build its controller from the inside out: hold a height, hold a tilt, then turn position errors into a tilt and a thrust. Its two rotors can each push between 0 and 9.81 N, and it shouldn't lean more than 30°.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+M = 1.0                    # kg
+I = 0.01                   # kg·m², resistance to tilting
+ARM = 0.2                  # m, from the centre to each rotor
+G = 9.81                   # m/s²
+F_MAX = 9.81               # N, the most one rotor can push (both together: twice the weight)
+MAX_TILT = math.radians(30)
+DT = 0.01                  # s, the loop runs 100 times a second
+
+KP_Z, KD_Z = 4.0, 3.2          # outer loop gains, height
+KP_Y, KD_Y = 4.0, 3.2          # outer loop gains, sideways
+KP_PHI, KD_PHI = 225.0, 27.0   # inner loop gains, tilt (about 7.5 times faster)
+
+WAYPOINTS = [(2.0, 2.5), (5.0, 3.5), (8.0, 2.0), (5.0, 0.8), (1.0, 1.5)]
+START = (0.0, 1.0, 0.0, 0.0, 0.0, 0.0)   # y, z, phi, vy, vz, omega
+
+def rotor_thrusts(T, tau):
+    """Split total thrust T and torque tau between the left and right rotors, within their limits."""
+    f_right = T / 2 + tau / (2 * ARM)
+    f_left = T / 2 - tau / (2 * ARM)
+    return min(max(f_left, 0.0), F_MAX), min(max(f_right, 0.0), F_MAX)
+
+def control_step(s, target):
+    """One loop of the cascade: outer loop, inner loop, rotor limits, physics."""
+    T, phi_ref = position_controller(s, target)
+    tau = attitude_torque(s[2], s[5], phi_ref)
+    f_left, f_right = rotor_thrusts(T, tau)
+    T, tau = f_left + f_right, ARM * (f_right - f_left)
+    return step(s, T, tau, DT), (f_left, f_right)
+
+def draw_quad(ax, y, z, phi, size=0.35):
+    """Draw the craft at (y, z), tilted by phi, as a bar with two rotor posts."""
+    ink = plt.rcParams["text.color"]
+    c, s = math.cos(phi), math.sin(phi)
+    ax.plot([y - size * c, y + size * c], [z - size * s, z + size * s], color=ink, lw=3, solid_capstyle="round")
+    for side in (-1, 1):
+        py, pz = y + side * size * c, z + side * size * s
+        ax.plot([py, py - 0.12 * s], [pz, pz + 0.12 * c], color=ink, lw=2)
+```
+
+---
+
+<Milestone n={1} title="Step the physics" />
+
+The state is six numbers, `s = (y, z, phi, vy, vz, omega)`: position, height, tilt (counter-clockwise, so leaning right is negative) and their rates. The inputs are the total thrust `T` and the torque `tau`. From the last lesson:
+
+$$
+\ddot y = -\frac{T}{M}\sin\varphi, \qquad \ddot z = \frac{T}{M}\cos\varphi - G, \qquad \ddot\varphi = \frac{\tau}{I}
+$$
+
+Write one time step, the Euler way from the first chapter: move each position with its **old** speed, then update each speed with its acceleration.
+
+```python exercise title="step(s, T, tau, dt)" hint="Unpack y, z, phi, vy, vz, omega = s. Compute ay, az and alpha = tau / I from the OLD state. Return (y + vy*dt, z + vz*dt, phi + omega*dt, vy + ay*dt, vz + az*dt, omega + alpha*dt)."
+def step(s, T, tau, dt):
+    y, z, phi, vy, vz, omega = s
+    # return the new state as a tuple of six numbers
+    ...
+```
+
+```python tests
+_s = step((0.0, 1.0, 0.0, 0.0, 0.0, 0.0), 0.0, 0.0, 0.1)
+assert len(_s) == 6, "return all six numbers: (y, z, phi, vy, vz, omega)"
+assert abs(_s[1] - 1.0) < 1e-12 and abs(_s[4] + 0.981) < 1e-12, "with no thrust it should start falling: vz = -0.981 after 0.1 s, z unchanged on the first step"
+_s = step((0.0, 1.0, 0.0, 0.0, 0.0, 0.0), M * G, 0.0, 0.1)
+assert all(abs(a - b) < 1e-12 for a, b in zip(_s, (0.0, 1.0, 0.0, 0.0, 0.0, 0.0))), "level, with thrust equal to the weight, nothing should change"
+_s = step((0.0, 1.0, -0.2, 0.0, 0.0, 0.0), M * G, 0.0, 0.1)
+assert _s[3] > 0, "leaning right (negative phi) should push it to the right (vy > 0)"
+assert _s[4] < 0, "leaning, at hover thrust, it should start to sink"
+_s = step((0.0, 1.0, 0.0, 2.0, -1.0, 0.0), M * G, 0.05, 0.1)
+assert abs(_s[0] - 0.2) < 1e-12 and abs(_s[1] - 0.9) < 1e-12, "positions should move by speed * dt"
+assert abs(_s[5] - 0.5) < 1e-12, "a torque of 0.05 N·m for 0.1 s should give omega = 0.05 / I * 0.1 = 0.5 rad/s"
+```
+
+```python solution
+def step(s, T, tau, dt):
+    y, z, phi, vy, vz, omega = s
+    ay = -T / M * math.sin(phi)
+    az = T / M * math.cos(phi) - G
+    alpha = tau / I
+    return (y + vy * dt, z + vz * dt, phi + omega * dt,
+            vy + ay * dt, vz + az * dt, omega + alpha * dt)
+```
+
+```python run title="Hover thrust, no controller"
+s = START
+for _ in range(100):
+    s = step(s, M * G, 0.0, DT)
+print(f"after 1 s at exactly the weight: height {s[1]:.3f} m")
+
+s = START
+for _ in range(100):
+    s = step(s, 0.95 * M * G, 0.0, DT)
+print(f"after 1 s at 95% of the weight:  height {s[1]:.3f} m")
+```
+
+Exactly the weight holds it still. A 5% error drops it almost 25 cm in a second. Something has to correct it.
+
+---
+
+<Milestone n={2} title="Hover" />
+
+Start with height. The thrust has two parts:
+
+- a **feedforward** part, `M * G`, the thrust you already know it needs to hover, and
+- a **feedback** part, a PD controller that pushes towards the target height and damps the vertical speed: `M * (KP_Z * (z_ref - z) - KD_Z * vz)`.
+
+In the Feedback control project the controller had to discover the hover thrust by itself. Here the feedforward gives it straight away, so the feedback only handles the difference.
+
+```python exercise title="altitude_thrust(z, vz, z_ref)" hint="Return M * G + M * (KP_Z * (z_ref - z) - KD_Z * vz)."
+def altitude_thrust(z, vz, z_ref):
+    # total thrust (N): hover thrust plus a PD correction
+    ...
+```
+
+```python tests
+assert abs(altitude_thrust(2.0, 0.0, 2.0) - M * G) < 1e-12, "at the target height and not moving, the thrust should be exactly the weight, M * G"
+assert altitude_thrust(1.0, 0.0, 2.0) > M * G, "below the target, push harder than the weight"
+assert abs(altitude_thrust(1.0, 0.0, 2.0) - 13.81) < 1e-9, "1 m below the target with KP_Z = 4 should ask for 9.81 + 4 = 13.81 N"
+assert altitude_thrust(2.0, 1.0, 2.0) < M * G, "rising through the target, ease off (the D term)"
+```
+
+```python solution
+def altitude_thrust(z, vz, z_ref):
+    return M * G + M * (KP_Z * (z_ref - z) - KD_Z * vz)
+```
+
+```python run title="Climb from 1 m to 2 m"
+s = START
+t, zs = [], []
+for k in range(400):
+    s = step(s, altitude_thrust(s[1], s[4], 2.0), 0.0, DT)
+    t.append((k + 1) * DT)
+    zs.append(s[1])
+
+print(f"height after 2 s: {zs[199]:.3f} m, after 4 s: {zs[-1]:.3f} m, highest: {max(zs):.3f} m")
+plt.plot(t, zs, color="C2", label="height")
+plt.axhline(2.0, color="C0", linestyle="--", linewidth=1, label="target")
+plt.xlabel("time (s)")
+plt.ylabel("height (m)")
+plt.legend()
+plt.title("Hover at 2 m")
+plt.show()
+```
+
+It reaches 2 m in about 2 s and overshoots by under 2 cm.
+
+---
+
+<Milestone n={3} title="Hold a tilt" />
+
+Now the inner loop. Given the tilt the outer loop wants, `phi_ref`, return the torque. It's a PD controller again, scaled by the inertia `I` so the gains are in "per second squared":
+
+$$
+\tau = I\,\big(K_{P,\varphi}\,(\varphi^* - \varphi) - K_{D,\varphi}\,\dot\varphi\big)
+$$
+
+```python exercise title="attitude_torque(phi, omega, phi_ref)" hint="Return I * (KP_PHI * (phi_ref - phi) - KD_PHI * omega)."
+def attitude_torque(phi, omega, phi_ref):
+    # torque (N·m) that turns the craft towards phi_ref
+    ...
+```
+
+```python tests
+assert abs(attitude_torque(0.1, 0.0, 0.1)) < 1e-12, "at the wanted tilt and not turning, no torque"
+assert abs(attitude_torque(0.0, 0.0, 0.1) - 0.225) < 1e-9, "0.1 rad short of the target should ask for I * 225 * 0.1 = 0.225 N·m"
+assert abs(attitude_torque(0.0, 1.0, 0.0) + 0.27) < 1e-9, "turning at 1 rad/s with no error, the D term should brake with -0.27 N·m"
+assert attitude_torque(0.2, 0.0, 0.0) < 0, "tilted too far counter-clockwise: the torque should turn it back (negative)"
+```
+
+```python solution
+def attitude_torque(phi, omega, phi_ref):
+    return I * (KP_PHI * (phi_ref - phi) - KD_PHI * omega)
+```
+
+```python run title="Ask for 10°"
+s = START
+t, phis = [], []
+for k in range(100):
+    tau = attitude_torque(s[2], s[5], math.radians(10))
+    s = step(s, M * G, tau, DT)
+    t.append((k + 1) * DT)
+    phis.append(math.degrees(s[2]))
+
+reach = next(tt for tt, p in zip(t, phis) if p > 9.5)
+print(f"within 0.5° of 10° after {reach:.2f} s; highest {max(phis):.2f}°")
+plt.plot(t, phis, color="C2", label="tilt")
+plt.axhline(10, color="C0", linestyle="--", linewidth=1, label="asked for")
+plt.xlabel("time (s)")
+plt.ylabel("tilt (degrees)")
+plt.legend()
+plt.title("The inner loop")
+plt.show()
+```
+
+The tilt arrives in a quarter of a second, with almost no overshoot. That's the fast inner loop the outer loop can rely on.
+
+---
+
+<Milestone n={4} title="Tilt to move" />
+
+The outer loop. From the position error, a PD controller picks the acceleration it wants, sideways and up:
+
+```
+ay = KP_Y * (target_y - y) - KD_Y * vy
+az = KP_Z * (target_z - z) - KD_Z * vz
+```
+
+Then, as in the last lesson, turn the acceleration into a tilt, `phi_ref = atan2(-ay, G + az)`, and **clamp** it to ±`MAX_TILT`. Finally pick the thrust so the upright part of it gives the vertical acceleration you want, even when the tilt was clamped: `T = M * (G + az) / cos(phi_ref)`.
+
+The setup already has `control_step(s, target)`, which wires your three functions together, applies the rotor limits and steps the physics:
+
+```python
+def control_step(s, target):
+    T, phi_ref = position_controller(s, target)       # outer loop (you, now)
+    tau = attitude_torque(s[2], s[5], phi_ref)         # inner loop (milestone 3)
+    f_left, f_right = rotor_thrusts(T, tau)            # each rotor between 0 and F_MAX
+    T, tau = f_left + f_right, ARM * (f_right - f_left)
+    return step(s, T, tau, DT), (f_left, f_right)      # physics (milestone 1)
+```
+
+```python exercise title="position_controller(s, target)" hint="Compute ay and az with the PD lines above. phi_ref = math.atan2(-ay, G + az), then clamp: max(-MAX_TILT, min(MAX_TILT, phi_ref)). T = M * (G + az) / math.cos(phi_ref). Return (T, phi_ref)."
+def position_controller(s, target):
+    y, z, phi, vy, vz, omega = s
+    # return (total thrust T in N, wanted tilt phi_ref in radians)
+    ...
+```
+
+```python tests
+_T, _p = position_controller((1.0, 2.0, 0.0, 0.0, 0.0, 0.0), (1.0, 2.0))
+assert abs(_T - M * G) < 1e-9 and abs(_p) < 1e-12, "at the target and still: hover thrust, no tilt"
+_T, _p = position_controller((1.0, 2.0, 0.0, 0.0, 0.0, 0.0), (1.5, 2.0))
+assert _p < 0, "a target to the right should ask for a lean to the right (negative phi_ref)"
+_T, _p = position_controller((0.0, 2.0, 0.0, 0.0, 0.0, 0.0), (10.0, 2.0))
+assert abs(_p + MAX_TILT) < 1e-12, "far away, the tilt should be clamped at -MAX_TILT"
+assert abs(_T - M * G / math.cos(MAX_TILT)) < 1e-9, "with the tilt clamped and no height error, T should be M * G / cos(30°) = 11.33 N"
+_T, _p = position_controller((0.0, 1.0, 0.0, 0.0, 0.0, 0.0), (0.0, 2.0))
+assert abs(_p) < 1e-12 and abs(_T - 13.81) < 1e-9, "straight below the target: no tilt, thrust 9.81 + 4 = 13.81 N"
+_s = START
+for _ in range(400):
+    _s, _ = control_step(_s, (3.0, 2.0))
+assert math.hypot(_s[0] - 3.0, _s[1] - 2.0) < 0.1, f"after 4 s it should be within 10 cm of (3, 2), but it's at ({_s[0]:.2f}, {_s[1]:.2f})"
+```
+
+```python solution
+def position_controller(s, target):
+    y, z, phi, vy, vz, omega = s
+    ay = KP_Y * (target[0] - y) - KD_Y * vy
+    az = KP_Z * (target[1] - z) - KD_Z * vz
+    phi_ref = math.atan2(-ay, G + az)
+    phi_ref = max(-MAX_TILT, min(MAX_TILT, phi_ref))
+    T = M * (G + az) / math.cos(phi_ref)
+    return T, phi_ref
+```
+
+```python run title="Fly to (3, 2)"
+s = START
+t, ys, zs, tilts = [], [], [], []
+for k in range(500):
+    s, _ = control_step(s, (3.0, 2.0))
+    t.append((k + 1) * DT)
+    ys.append(s[0])
+    zs.append(s[1])
+    tilts.append(-math.degrees(s[2]))
+
+near = next(tt for tt, y, z in zip(t, ys, zs) if math.hypot(y - 3, z - 2) < 0.1)
+print(f"within 10 cm after {near:.2f} s; biggest lean {max(tilts):.1f}° right")
+fig, (a1, a2) = plt.subplots(2, 1, sharex=True, figsize=(6.4, 4.6))
+a1.plot(t, ys, color="C2", label="y")
+a1.plot(t, zs, color="C2", linestyle="--", label="z")
+a1.set_ylabel("metres")
+a1.legend()
+a2.plot(t, tilts, color="C2")
+a2.set_ylabel("lean right (°)")
+a2.set_xlabel("time (s)")
+a1.set_title("Fly to (3, 2)")
+plt.show()
+```
+
+It leans right to the 30° limit, then leans left to brake, and gets within 10 cm in under 2 s. Look at the tilt plot: to move right, it first leans right, then has to lean the other way to stop.
+
+---
+
+<Milestone n={5} title="Fly through waypoints" />
+
+Now chain targets together. Fly towards the current waypoint; once the craft is within `reach` of it, record the time and move on to the next one. Stop when every waypoint is done or `t_max` runs out. Keep every state and every pair of rotor thrusts so you can check the flight afterwards.
+
+```python exercise title="follow(waypoints, s0, t_max=30.0, reach=0.15)" hint="Inside the loop: ty, tz = waypoints[i]. If math.hypot(s[0] - ty, s[1] - tz) < reach: append t to reached, i += 1, continue. Otherwise s, f = control_step(s, waypoints[i]); append s to states and f to motors; t += DT."
+def follow(waypoints, s0, t_max=30.0, reach=0.15):
+    s = tuple(s0)
+    states, motors, reached = [s], [], []
+    i, t = 0, 0.0
+    while i < len(waypoints) and t < t_max:
+        # check the current waypoint, or take one control step
+        ...
+    return np.array(states), np.array(motors), reached
+```
+
+```python tests
+_st, _mo, _re = follow([(1.0, 1.5), (2.0, 1.0)], START)
+assert len(_re) == 2, f"it should reach both waypoints, but reached {len(_re)}"
+assert _st.shape[1] == 6, "states should hold six numbers per row"
+assert len(_mo) == len(_st) - 1, "one pair of rotor thrusts per control step (one fewer than states)"
+assert _re[0] < _re[1], "the times in `reached` should go up"
+for _w in [(1.0, 1.5), (2.0, 1.0)]:
+    _d = np.hypot(_st[:, 0] - _w[0], _st[:, 1] - _w[1]).min()
+    assert _d < 0.15, f"the flight should pass within 15 cm of {_w}, closest was {_d:.2f} m"
+_st, _mo, _re = follow(WAYPOINTS, START)
+assert len(_re) == len(WAYPOINTS), f"it should reach all {len(WAYPOINTS)} waypoints in 30 s, but reached {len(_re)}"
+```
+
+```python solution
+def follow(waypoints, s0, t_max=30.0, reach=0.15):
+    s = tuple(s0)
+    states, motors, reached = [s], [], []
+    i, t = 0, 0.0
+    while i < len(waypoints) and t < t_max:
+        ty, tz = waypoints[i]
+        if math.hypot(s[0] - ty, s[1] - tz) < reach:
+            reached.append(t)
+            i += 1
+            continue
+        s, f = control_step(s, waypoints[i])
+        states.append(s)
+        motors.append(f)
+        t += DT
+    return np.array(states), np.array(motors), reached
+```
+
+```python run title="The whole route"
+states, motors, reached = follow(WAYPOINTS, START)
+for w, tt in zip(WAYPOINTS, reached):
+    print(f"reached {w} at {tt:5.2f} s")
+```
+
+All five, in under 9 seconds.
+
+---
+
+<Milestone n={6} title="Check the limits" />
+
+A flight that reaches every waypoint can still be a bad flight. Two things to check:
+
+- the **largest tilt**, in degrees, against the 30° limit, and
+- how often a rotor was **saturated**: pinned at 0 or at `F_MAX`. While a rotor is saturated the craft can't do what the controller asked, so this should be rare.
+
+```python exercise title="flight_report(states, motors)" hint="Largest tilt: math.degrees(np.abs(states[:, 2]).max()). Saturated steps: ((motors <= 1e-9) | (motors >= F_MAX - 1e-9)).any(axis=1), then take its mean."
+def flight_report(states, motors):
+    # return (largest tilt in degrees, fraction of steps with a rotor at 0 or F_MAX)
+    ...
+```
+
+```python tests
+_st = np.array([[0, 1, 0.0, 0, 0, 0], [0, 1, -0.3, 0, 0, 0], [0, 1, 0.1, 0, 0, 0]])
+_mo = np.array([[4.0, 5.0], [0.0, 9.0], [3.0, F_MAX]])
+_tilt, _sat = flight_report(_st, _mo)
+assert abs(_tilt - math.degrees(0.3)) < 1e-9, "the largest tilt is 0.3 rad (leaning right counts too): 17.19°"
+assert abs(_sat - 2 / 3) < 1e-9, "two of the three steps have a rotor at 0 or F_MAX, so the fraction is 2/3"
+_tilt, _sat = flight_report(_st, np.array([[4.0, 5.0], [4.0, 5.0], [4.0, 5.0]]))
+assert _sat == 0, "no rotor at a limit: the fraction should be 0"
+```
+
+```python solution
+def flight_report(states, motors):
+    max_tilt = math.degrees(np.abs(states[:, 2]).max())
+    pinned = (motors <= 1e-9) | (motors >= F_MAX - 1e-9)
+    return max_tilt, pinned.any(axis=1).mean()
+```
+
+```python run title="How hard did it work?"
+states, motors, reached = follow(WAYPOINTS, START)
+tilt, sat = flight_report(states, motors)
+print(f"largest tilt: {tilt:.1f}° (limit {math.degrees(MAX_TILT):.0f}°)")
+print(f"a rotor was at its limit for {sat * 100:.1f}% of the flight")
+print(f"rotor thrusts ranged from {motors.min():.2f} N to {motors.max():.2f} N")
+```
+
+The tilt stays within a fraction of a degree of 30°: the outer loop's clamp works, and the inner loop barely overshoots it. A rotor touched its limit for about 1% of the flight: at the very start, and at each moment the craft switches to a new waypoint. Both times the wanted tilt jumps suddenly, and the inner loop asks for a big torque. Brief saturation like that is normal; if it were 20%, you'd lower the gains or limit how fast the wanted tilt may change.
+
+---
+
+<Milestone n={7} title="Picture the flight" />
+
+Plot the path, the waypoints and the craft itself once a second. Run it once your `follow` passes its tests.
+
+```python run title="The flight, from the front"
+states, motors, reached = follow(WAYPOINTS, START)
+fig, ax = plt.subplots(figsize=(7.5, 3.6))
+ax.plot(states[:, 0], states[:, 1], color="C2", label="flight path")
+wy, wz = zip(*WAYPOINTS)
+ax.scatter(wy, wz, marker="x", s=110, color="C0", label="waypoints", zorder=3)
+for n, (y, z) in enumerate(WAYPOINTS):
+    ax.annotate(str(n + 1), (y, z), textcoords="offset points", xytext=(8, 6), color="C0")
+for k in range(0, len(states), 100):
+    draw_quad(ax, *states[k, :3])
+ax.axhline(0, color=plt.rcParams["axes.edgecolor"], linewidth=1.5)
+ax.set_aspect("equal")
+ax.set_xlabel("y (m)")
+ax.set_ylabel("z (m)")
+ax.set_ylim(-0.2, 4.2)
+ax.legend(loc="upper right")
+ax.set_title("Through five waypoints")
+plt.show()
+```
+
+The snapshots show the cascade at work: the craft leans into every move and leans back to brake before each waypoint.
+
+---
+
+## You built a *flight controller*
+
+You simulated a planar quadrotor and flew it with the same structure real autopilots use: an outer position loop that turns errors into a tilt and a thrust, a fast inner loop that holds the tilt, and limits on what the rotors can do.
+
+<Recap>
+
+- `step` is the physics: thrust along the craft's up, gravity down, torque tilts it.
+- `altitude_thrust` adds **feedback** to a **feedforward** hover thrust.
+- `attitude_torque` is the fast **inner loop**; `position_controller` is the **outer loop** that turns acceleration into a **tilt and thrust**, with a tilt limit.
+- `follow` chains targets into a route, and `flight_report` checks the flight stayed within its **limits**.
+
+</Recap>
+
+<Stretch>
+
+- Slow the inner loop until it's only 1.5 times faster than the outer one: set `KP_PHI, KD_PHI = 9.0, 5.6` (a natural frequency of 3 rad/s, against the outer loop's 2 rad/s) and fly the route again. What happens to the path and to `flight_report`?
+- Run the outer loop at 20 Hz instead of 100 Hz: in `control_step`, only recompute `T, phi_ref` every fifth call and reuse them in between. How slow can it get before the flight suffers?
+- Add a steady wind: an extra sideways acceleration of 1 m/s² in `step`. The craft now settles off target. Add an integral term to the outer loop to fix it.
+- Make the route smoother: instead of jumping from one waypoint to the next, move the target along the straight line between them at a fixed speed. Does the saturation go away?
+
+</Stretch>
+
+Next chapter: robots that learn their skills instead of having them programmed.

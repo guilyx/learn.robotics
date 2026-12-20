@@ -1,0 +1,194 @@
+## Lift from moving *air*
+
+A quadrotor holds itself up by throwing air downwards with its propellers. A plane gets air to do the work for it. As the wing moves forward, its shape and its slight upward angle bend the oncoming air downwards, and the air pushes the wing up. That push is **lift**.
+
+Two words to know. **Airspeed** is how fast the air flows past the wing. The **angle of attack** is the angle between the wing and the oncoming air: tip the front edge up and it grows.
+
+Lift grows with both:
+
+$$
+L = \tfrac{1}{2}\,\rho\,v^2\,S\,C_L
+$$
+
+In words: lift is half the air's density $\rho$, times the airspeed squared, times the wing's area $S$, times the **lift coefficient** $C_L$, a number that says how good the wing is at bending air at its current angle of attack. Air density is about 1.225 kg/m³ at sea level.
+
+<WingLift initialAlpha={4} initialSpeed={12} />
+
+This is a 2 kg drone with 0.4 m² of wing. At 12 m/s and 4°, the wing makes 21.5 N, more than the 19.6 N weight, so it climbs. Slow to 10 m/s and lift drops to 14.9 N: it sinks. To hold its height at 10 m/s, tip the angle up to about 6°.
+
+<Analogy title="Your hand out of a car window">
+Hold your hand flat out of the window of a moving car. Tilt the front edge up a little and your hand rises; tilt it more and it rises harder. Go faster and the push grows quickly. Stop the car and there's nothing at all.
+</Analogy>
+
+---
+
+## Too *steep*
+
+More angle gives more lift, but only up to a point. Past about 14° on this wing, the air can no longer follow the curved top surface. It peels away and tumbles behind the wing, and lift collapses. That's a **stall**, and the angle where it starts is the **critical angle of attack**.
+
+<WingLift initialAlpha={12} initialSpeed={8} />
+
+At 8 m/s this wing just holds the drone up at 12°. The lift coefficient peaks at 1.33 at 14°. Go to 16° and it drops to 0.98: lift falls to 15.4 N and the drone sinks, even though it's pointing more nose-up than before.
+
+<Quiz
+  question="A plane is flying slowly and starts to sink. The pilot pulls the nose up to stop the sink, past the critical angle. What happens?"
+  options={["It climbs, because more angle means more lift", "It sinks faster, because the wing stalls and lift drops", "Nothing changes, because the airspeed is the same"]}
+  answer={1}
+  feedback={["That's only true below the critical angle. Past it, the airflow leaves the top of the wing.", null, "Lift depends on the angle of attack too, and past the stall it drops sharply."]}
+  explain="Past the critical angle the wing gives less lift, not more. The way out of a stall is to lower the nose so the air can follow the wing again, then pull out gently."
+/>
+
+<UnderTheHood title="The lift curve in this lesson">
+For small angles, $C_L$ rises in a straight line: here $C_L = 0.25 + 0.09\,\alpha$ with $\alpha$ in degrees. A cambered (curved) wing makes some lift even at 0°, which is the 0.25. Real wings show this straight part in wind-tunnel data, with a slope that depends mostly on the wing's shape seen from above: long, thin wings get closer to the theoretical $2\pi$ per radian (about 0.11 per degree). Near the critical angle the curve rounds off, then drops. In this model it peaks at 1.33 at 14° and falls to about 0.95 beyond. Real stalls can be gentler or much sharper, depending on the aerofoil, and are messy enough that they're usually measured, not calculated.
+</UnderTheHood>
+
+---
+
+## Always *moving*
+
+Lift needs airspeed. At zero airspeed a wing makes no lift at all, so a plane can't hover. It has to keep moving, and there's a slowest speed at which the wing can still hold the weight.
+
+Flying level means lift equals weight. Put $L = mg$ into the lift equation and solve for the speed:
+
+$$
+v = \sqrt{\frac{2\,m\,g}{\rho\,S\,C_L}}
+$$
+
+At the highest lift coefficient the wing can reach, $C_{L,\max}$, that's the **stall speed**: the slowest the plane can fly level. Below it, no angle of attack gives enough lift.
+
+```python exercise title="level_speed(mass, area, cl, rho=1.225, g=9.81)" hint="Lift equals weight: 0.5 * rho * v**2 * area * cl = mass * g. Solve for v: math.sqrt(2 * mass * g / (rho * area * cl))."
+import math
+
+def level_speed(mass, area, cl, rho=1.225, g=9.81):
+    # the airspeed (m/s) at which lift equals weight
+    ...
+```
+
+```python tests
+import math
+_v = level_speed(2.0, 0.4, 1.33)
+assert abs(_v - 7.76) < 0.01, f"the 2 kg drone's stall speed (C_L max = 1.33) should be about 7.76 m/s, got {_v:.3f}"
+_v = level_speed(2.0, 0.4, 0.61)
+assert abs(0.5 * 1.225 * _v**2 * 0.4 * 0.61 - 2.0 * 9.81) < 1e-9, "at the speed you return, lift should equal the weight exactly"
+assert level_speed(8.0, 0.4, 1.33) > level_speed(2.0, 0.4, 1.33), "a heavier plane needs to fly faster"
+assert abs(level_speed(8.0, 0.4, 1.33) / level_speed(2.0, 0.4, 1.33) - 2) < 1e-9, "four times the mass should need twice the speed (speed goes with the square root of weight)"
+assert level_speed(2.0, 0.8, 1.33) < level_speed(2.0, 0.4, 1.33), "a bigger wing should let it fly slower"
+```
+
+```python solution
+import math
+
+def level_speed(mass, area, cl, rho=1.225, g=9.81):
+    return math.sqrt(2 * mass * g / (rho * area * cl))
+```
+
+```python run title="How fast must the drone fly at each angle?"
+# lift coefficient of this lesson's wing at a few angles of attack (degrees)
+cl_at = {2: 0.43, 4: 0.61, 6: 0.79, 8: 0.97, 10: 1.15, 12: 1.285, 14: 1.33}
+
+for alpha, cl in cl_at.items():
+    print(f"angle {alpha:2d}°  C_L = {cl:5.3f}  ->  fly at {level_speed(2.0, 0.4, cl):5.2f} m/s")
+print(f"stall speed: {level_speed(2.0, 0.4, 1.33):.2f} m/s")
+```
+
+Slow flight needs a big angle of attack; fast flight a small one. The stall speed, 7.76 m/s here, is where the angle runs out. Pilots and autopilots keep a margin above it, often 20% to 30%.
+
+---
+
+## Lift almost for *free*
+
+A wing isn't free: it has **drag**, the air resisting its motion. But a good wing makes far more lift than drag. The ratio of the two, the **lift-to-drag ratio** (L/D), is the single number that best says how efficient an aircraft is. A light aircraft manages roughly 10; the best gliders 50 or more.
+
+In steady, level flight the propeller only has to cancel the drag. If L/D is 10, then holding up a 2 kg drone (19.6 N) takes about 2 N of push from the propeller. A quadrotor of the same weight has to push the full 19.6 N downwards all the time, just to stay where it is.
+
+That's the trade. A plane **can't hover** and needs room to take off and land, but for the same battery it flies much further and longer. A multirotor can stop anywhere and hold still, and pays for it with every second in the air.
+
+<Quiz
+  question="A wing with L/D = 12 carries a 6 kg drone (about 59 N) in level flight. Roughly how hard must the propeller push?"
+  options={["About 59 N", "About 5 N", "About 0.5 N"]}
+  answer={1}
+  feedback={["That's the weight. The wing carries the weight; the propeller only fights drag.", null, "That would need an L/D of about 120, far better than any real aircraft."]}
+  explain="Drag is lift divided by L/D: 59 / 12 ≈ 4.9 N. In level flight the thrust equals the drag."
+/>
+
+<DeepDive title="Where drag comes from">
+Drag has two main parts. **Parasite drag** is skin friction and the shape pushing air aside; it grows with $v^2$. **Induced drag** is the price of making lift: the wing leaves swirling tip vortices behind, and that drag grows with $C_L^2$, so it's worst when flying slowly at a high angle of attack. A common model is $C_D = C_{D,0} + C_L^2/(\pi\,e\,AR)$, where $AR$ is the wingspan squared over the wing area (the aspect ratio) and $e$ is a shape factor near 0.8. Long thin wings (high $AR$) have little induced drag, which is why gliders and long-endurance drones have them. The best L/D comes at the speed where the two parts are equal.
+</DeepDive>
+
+---
+
+## Control *surfaces*
+
+A plane steers with hinged flaps on its wings and tail, called **control surfaces**. Each one changes the lift on its part of the aircraft, and that turns the plane about one axis.
+
+| Surface | Where | Turns the plane about | What it does |
+| --- | --- | --- | --- |
+| **Elevator** | back edge of the horizontal tail | the wing axis (**pitch**) | tail lift changes, nose goes up or down |
+| **Ailerons** | outer back edge of each wing, moving opposite ways | the nose-to-tail axis (**roll**) | one wing gains lift, the other loses it |
+| **Rudder** | back edge of the vertical fin | the up-down axis (**yaw**) | swings the nose left or right |
+
+Many small drones save parts: a flying wing has no tail at all and uses **elevons**, surfaces that work as elevator when they move together and as ailerons when they move apart.
+
+<Quiz
+  question="To roll to the right, what do the ailerons do?"
+  options={["Right aileron down, left aileron up", "Right aileron up, left aileron down", "Both go down"]}
+  answer={1}
+  feedback={["That adds lift to the right wing and lifts it: a roll to the left.", null, "That adds lift to both wings, like flaps. It doesn't roll the plane."]}
+  explain="Raising the right aileron spoils some of the right wing's lift, and lowering the left one adds lift on the left. The left wing rises and the plane rolls right."
+/>
+
+---
+
+## Turning means *banking*
+
+A plane doesn't turn with its rudder the way a boat does. It **banks**: it rolls its wings over with the ailerons. Lift always acts at right angles to the wings, so now it's tilted. The upright part still holds the plane up; the sideways part pulls it round in a circle. It's the same trick a quadrotor uses to move sideways.
+
+The sideways part has to provide the force for a circle of radius $r$ at speed $v$, which gives
+
+$$
+r = \frac{v^2}{g\,\tan\varphi}
+$$
+
+where $\varphi$ is the bank angle. Steeper bank, tighter turn. Faster, much wider turn.
+
+<Predict
+  question="At 15 m/s and 30° of bank, this plane turns in a circle of about 40 m radius. Double the speed to 30 m/s, same bank. What's the radius?"
+  min={0}
+  max={400}
+  step={5}
+  unit=" m"
+  answer={159}
+  tolerance={25}
+  explain="About 159 m, four times as big. The radius goes with the speed squared."
+/>
+
+<BankedTurn initialBank={30} initialSpeed={15} />
+
+Because only part of the lift holds the plane up in a bank, the wing must make more lift than the weight: 1.15 times at 30°, twice at 60°. That's why the elevator has to raise the angle of attack in a turn, and why stalling in a steep turn is a classic accident: the wing is already working harder, so it's closer to its critical angle.
+
+```python run title="Turn radius and time for a full circle"
+import math
+
+def turn_radius(v, bank_deg, g=9.81):
+    return v ** 2 / (g * math.tan(math.radians(bank_deg)))
+
+for v, bank in [(15, 10), (15, 30), (15, 60), (30, 30)]:
+    r = turn_radius(v, bank)
+    print(f"{v} m/s, {bank:2d}° bank: radius {r:6.1f} m, full circle in {2 * math.pi * r / v:5.1f} s, lift {1 / math.cos(math.radians(bank)):.2f}× the weight")
+```
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A wing makes **lift** $L = \frac{1}{2}\rho v^2 S C_L$. It grows with **airspeed squared** and with the **angle of attack**.
+- Past the **critical angle** the air leaves the top of the wing and lift collapses: a **stall**.
+- A plane must keep moving. The **stall speed** is the slowest it can fly level.
+- With a good **lift-to-drag ratio** the propeller only fights drag, so planes fly far more efficiently than multirotors, but can't hover.
+- **Elevator** pitches, **ailerons** roll, **rudder** yaws. A plane turns by **banking**, with radius $r = v^2/(g\tan\varphi)$.
+
+</Recap>
+
+Next: aircraft that hover like a quadrotor and cruise like a plane, and the tricky moment in between.
