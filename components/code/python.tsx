@@ -27,6 +27,8 @@ type Pending = {
   out: string[];
   started: number;
   timer?: ReturnType<typeof setTimeout>;
+  /** Infinite-loop guard, armed once the code itself starts (not while packages download). */
+  timeout?: number;
 };
 
 const TIMEOUT_MS = 20_000;
@@ -68,6 +70,10 @@ class PyRuntime {
       return;
     }
     if (!p) return;
+    if (msg.type === "started") {
+      if (p.timeout && !p.timer) this.arm(msg.id, p);
+      return;
+    }
     if (msg.type === "stdout" || msg.type === "stderr") {
       p.out.push(msg.text ?? "");
       p.onOutput?.(p.out.join("\n"));
@@ -87,24 +93,33 @@ class PyRuntime {
     }
   }
 
-  private send(payload: Record<string, unknown>, onOutput?: (t: string) => void, timeout = TIMEOUT_MS) {
+  /** Start the infinite-loop guard for a pending job. */
+  private arm(id: number, p: Pending) {
+    const timeout = p.timeout ?? TIMEOUT_MS;
+    p.timer = setTimeout(() => {
+      if (!this.pending.has(id)) return;
+      this.restart();
+      p.resolve({
+        stdout: p.out.join("\n"),
+        result: null,
+        figures: [],
+        error: `Stopped after ${timeout / 1000}s. Infinite loop? Python was restarted, so re-run earlier cells.`,
+        ms: timeout,
+      });
+    }, timeout);
+  }
+
+  /**
+   * Send a job to the worker. With `deferTimeout`, the timeout only starts when the worker says the
+   * code itself has started, so a slow first download of numpy/matplotlib isn't mistaken for a loop.
+   */
+  private send(payload: Record<string, unknown>, onOutput?: (t: string) => void, timeout = TIMEOUT_MS, deferTimeout = false) {
     const id = ++this.seq;
     const w = this.ensureWorker();
     return new Promise<RunResult>((resolve) => {
-      const p: Pending = { resolve, onOutput, out: [], started: performance.now() };
-      if (timeout > 0) {
-        p.timer = setTimeout(() => {
-          this.restart();
-          resolve({
-            stdout: p.out.join("\n"),
-            result: null,
-            figures: [],
-            error: `Stopped after ${timeout / 1000}s. Infinite loop? Python was restarted, so re-run earlier cells.`,
-            ms: timeout,
-          });
-        }, timeout);
-      }
+      const p: Pending = { resolve, onOutput, out: [], started: performance.now(), timeout: timeout > 0 ? timeout : undefined };
       this.pending.set(id, p);
+      if (timeout > 0 && !deferTimeout) this.arm(id, p);
       w.postMessage({ id, ...payload });
     });
   }
@@ -120,7 +135,7 @@ class PyRuntime {
     if (this.status === "cold") this.set("loading", "Starting Python…");
     const job = this.queue.then(() => {
       this.set("running");
-      return this.send({ type: "run", namespace, setup, code, theme: currentTheme() }, onOutput);
+      return this.send({ type: "run", namespace, setup, code, theme: currentTheme() }, onOutput, TIMEOUT_MS, true);
     });
     this.queue = job.catch(() => undefined);
     return job;

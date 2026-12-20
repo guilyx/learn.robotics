@@ -136,13 +136,18 @@ self.onmessage = async (e) => {
     }
     if (type === "run") {
       const py = await getPy();
-      const ns = await ensureNamespace(py, namespace, setup);
-      await py.loadPackagesFromImports(code, {
+      const loading = {
         messageCallback: (text) => {
           if (/^Loading/.test(text)) post({ id, type: "status", text });
         },
         errorCallback: () => {},
-      });
+      };
+      // Download any packages first (setup's and the cell's): this can be slow on a first visit.
+      if (setup && !namespaces.has(namespace)) await py.loadPackagesFromImports(setup, loading);
+      await py.loadPackagesFromImports(code, loading);
+      // Only now does the page start its infinite-loop timer.
+      post({ id, type: "started" });
+      const ns = await ensureNamespace(py, namespace, setup);
       const runner = py.globals.get("_learnrobotics_run");
       const out = await runner(code, ns, theme || "light");
       runner.destroy();
