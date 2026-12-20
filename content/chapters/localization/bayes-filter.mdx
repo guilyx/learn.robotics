@@ -1,0 +1,244 @@
+## Two *updates*
+
+A robot doesn't sit still and stare. Every loop it moves a little and senses again, and both change its belief:
+
+- **Sensing** sharpens the belief. A reading rules places in or out.
+- **Moving** blurs it. The wheels never do exactly what they were told, so the robot is a little less sure where it ended up.
+
+Repeat the two, forever, and you have a **Bayes filter**. The Kalman filter from the previous chapter is one: its *predict* step is the move and its *update* step is the sense, with the belief kept as a single bell curve. This lesson does the same two steps with the 20 bars from last lesson, so the belief can take any shape it likes.
+
+From now on the door sensor is realistic. It's right 90% of the time: in front of a door it reports "door" 9 times out of 10, and in front of a wall it reports "wall" 9 times out of 10.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+world = np.zeros(20, dtype=int)     # 0 = wall, 1 = door
+world[[3, 6, 13]] = 1
+uniform = np.full(20, 1 / 20)
+```
+
+<Analogy title="A detective's list of suspects">
+A detective starts with a list of suspects. Each clue makes some suspects more likely and others less: that's sensing. But every day that passes without news, people move about, alibis get fuzzier and the detective becomes a bit less sure: that's moving. Good detectives do both, all the time.
+</Analogy>
+
+---
+
+## Sense: *multiply*
+
+The robot is lost (5% everywhere) and its sensor says "door". For every cell, ask one question: *if the robot were here, how likely is this reading?* In front of a door the answer is 0.9. In front of a wall it's 0.1. That number is the reading's **likelihood** in that cell.
+
+Then multiply each cell's belief by its likelihood. The products no longer add up to 1, so normalise them. That's the whole measurement update.
+
+<Predict
+  question="The robot is lost, and its sensor (right 90% of the time) says 'door'. How likely is it now that the robot really is at one of the three doors?"
+  min={0}
+  max={100}
+  step={1}
+  unit="%"
+  answer={61}
+  tolerance={6}
+  explain="Only about 61%. There are 17 wall cells and 3 door cells, so even a 10% false-alarm rate in front of walls adds up to a lot of wrong 'door' readings."
+/>
+
+<SenseUpdate />
+
+Press **Sense** to see the result, then press it again to take a second "door" reading. Switch the reading to **Wall** and watch the door cells drop. Slide the sensor down to 50% and a reading changes nothing at all: a sensor that's right half the time is a coin toss.
+
+<UnderTheHood title="The numbers, and Bayes' rule">
+Before the reading every cell has 0.05. After multiplying, each door cell has $0.05 \times 0.9 = 0.045$ and each wall cell $0.05 \times 0.1 = 0.005$. They add up to $3 \times 0.045 + 17 \times 0.005 = 0.22$. Dividing by 0.22 gives each door $0.045 / 0.22 = 20.5\%$ and each wall cell 2.3%. The three doors together get 61%.
+
+This is **Bayes' rule**:
+
+$$
+p(x \mid z) = \frac{p(z \mid x)\, p(x)}{p(z)}
+$$
+
+The new belief in cell $x$ after reading $z$ is the likelihood $p(z \mid x)$ times the old belief $p(x)$, divided by $p(z)$, the total chance of seeing that reading at all. That divisor is the 0.22: normalising *is* dividing by $p(z)$.
+</UnderTheHood>
+
+---
+
+## Sense *in code*
+
+Write the measurement update. `world` is the map (1 for a door, 0 for a wall), `reading` is what the sensor said, `p_hit` is the likelihood in cells that match the reading and `p_miss` the likelihood in cells that don't.
+
+```python exercise title="sense(belief, world, reading, p_hit, p_miss)" hint="Build the likelihood with np.where(world == reading, p_hit, p_miss). Multiply it by belief, then divide by the sum."
+import numpy as np
+
+def sense(belief, world, reading, p_hit, p_miss):
+    # multiply each cell by how likely the reading is there, then normalise
+    ...
+```
+
+```python tests
+import numpy as np
+_b = sense(uniform, world, 1, 0.9, 0.1)
+assert abs(_b.sum() - 1) < 1e-9, "the new belief should add up to 1 (did you normalise?)"
+assert abs(_b[3] - 0.045 / 0.22) < 1e-9, "after one 'door' reading from lost, each door cell should hold 0.045 / 0.22 = 0.2045"
+assert abs(_b[0] - 0.005 / 0.22) < 1e-9, "each wall cell should hold 0.005 / 0.22 = 0.0227"
+_w = sense(uniform, world, 0, 0.9, 0.1)
+assert _w[3] < _w[0], "a 'wall' reading should make door cells less likely than wall cells"
+_u = uniform.copy()
+sense(_u, world, 1, 0.9, 0.1)
+assert np.allclose(_u, 0.05), "return a new belief; don't change the one you were given"
+```
+
+```python solution
+import numpy as np
+
+def sense(belief, world, reading, p_hit, p_miss):
+    likelihood = np.where(world == reading, p_hit, p_miss)
+    posterior = belief * likelihood
+    return posterior / posterior.sum()
+```
+
+Now feed it a few readings in a row, with the robot standing still.
+
+```python run title="Three readings in the same spot"
+belief = uniform.copy()
+for reading in [1, 1, 0]:
+    belief = sense(belief, world, reading, 0.9, 0.1)
+    print(f"read {'door' if reading else 'wall'}:  chance it's at a door = {belief[world == 1].sum():.3f}")
+```
+
+Two "door" readings take it from 61% to 93%. The third reading, "wall", contradicts them, and one "wall" cancels one "door" exactly: the belief drops back to 61%, where it was after the first reading.
+
+---
+
+## Move: shift and *blur*
+
+To keep the maths tidy, from here on the corridor is a loop: drive off the right end and you come back in at the left, like a corridor running round the core of a building.
+
+The robot is told to drive one cell to the right. If the wheels were perfect, the whole belief would slide one cell right. But wheels slip and overshoot. Say that 20% of the time the robot gets it wrong: half of those it stays put, half it goes two cells. So each bar slides one cell and spreads a little to its neighbours.
+
+<MoveUpdate />
+
+Start fully sure, at 2–3 m, and press **Move** a few times. After one move the tallest bar is 80%, after two 66%, after three 56%. Moving without looking only ever loses certainty.
+
+<Quiz
+  question="The robot keeps moving and never senses again. What happens to its belief in the end?"
+  options={["It stays as sure as it was", "It flattens out towards 5% in every cell", "It piles up at the end of the corridor", "It splits into three peaks, one per door"]}
+  answer={1}
+  feedback={["Each move spreads it a little more. Try pressing Move twenty times.", null, "This corridor is a loop, so there's no end for it to pile up against.", "The doors only matter when the robot senses them. Moving knows nothing about doors."]}
+  explain="Every move blurs the belief a bit more. After enough moves the robot could be anywhere: the belief is uniform again, as if it had never looked."
+/>
+
+<DeepDive title="Moving is a convolution">
+For each cell $j$, the new belief adds up every way of getting there:
+
+$$
+\overline{\text{bel}}(j) = \sum_i p(j \mid i, u)\, \text{bel}(i)
+$$
+
+where $p(j \mid i, u)$ is the chance of ending in cell $j$ after starting in cell $i$ and being told to do $u$ ("move one cell"). When that chance only depends on the distance $j - i$, the sum is a **convolution** of the belief with the motion noise, the same operation as a blur in image processing. On a loop it's a circular convolution, which is what `np.roll` gives you. Each move convolves once more, and repeated convolution spreads any shape towards flat.
+</DeepDive>
+
+---
+
+## Move *in code*
+
+`kernel` describes the motion noise. With a kernel of three numbers, `kernel[0]` is the chance of moving one cell less than `steps`, `kernel[1]` the chance of moving exactly `steps`, and `kernel[2]` one cell more. `np.roll(belief, k)` slides a whole array `k` cells to the right, wrapping round the end.
+
+```python exercise title="move(belief, steps, kernel)" hint="Let half = len(kernel) // 2. Start from np.zeros_like(belief). For each k, p in enumerate(kernel), add p * np.roll(belief, steps + k - half)."
+import numpy as np
+
+def move(belief, steps, kernel):
+    # shift the belief by `steps` cells and blur it with the kernel
+    ...
+```
+
+```python tests
+import numpy as np
+_spike = np.zeros(20); _spike[2] = 1.0
+_m = move(_spike, 1, [0.1, 0.8, 0.1])
+assert abs(_m[3] - 0.8) < 1e-9, "a sure robot at cell 2 told to move 1 should be 80% at cell 3"
+assert abs(_m[2] - 0.1) < 1e-9 and abs(_m[4] - 0.1) < 1e-9, "10% should stay at cell 2 and 10% reach cell 4"
+_end = np.zeros(20); _end[19] = 1.0
+assert abs(move(_end, 1, [0.0, 1.0, 0.0])[0] - 1.0) < 1e-9, "the corridor is a loop: moving right from cell 19 should land in cell 0"
+_r = np.random.default_rng(0).random(20); _r /= _r.sum()
+assert abs(move(_r, 2, [0.2, 0.6, 0.2]).sum() - 1) < 1e-9, "moving shouldn't create or lose probability: it should still add up to 1"
+assert np.allclose(move(_r, 3, [1.0]), np.roll(_r, 3)), "with a one-number kernel [1.0], move should be an exact shift (use half = len(kernel) // 2)"
+```
+
+```python solution
+import numpy as np
+
+def move(belief, steps, kernel):
+    half = len(kernel) // 2
+    result = np.zeros_like(belief)
+    for k, p in enumerate(kernel):
+        result += p * np.roll(belief, steps + k - half)
+    return result
+```
+
+---
+
+## Round and *round*
+
+Now put the two together: sense, move, sense, move. The robot starts at the left end of the loop and drives right, one cell per move. Its sensor is right 90% of the time and its wheels miss 10% of moves.
+
+<BayesCorridor />
+
+Press **Auto** and watch the bars. For the first three readings the robot sees only wall, and the belief barely changes: walls are everywhere. At its first door it can't tell the door at 3 m from the one at 13 m, so the belief splits evenly between them. The door at 6 m stays unlikely, because a robot there would have passed the door at 3 m three moves earlier, and this one saw wall. At the second door the right cell jumps to 64%, and at the third to 82%.
+
+Keep watching. On its 16th move the wheels slip and the robot goes two cells instead of one. The belief doesn't know, so its best guess lags a cell behind until the next door puts it right.
+
+```python run autorun title="A whole run, reading by reading"
+rng = np.random.default_rng(3)
+belief = uniform.copy()
+cell = 0                     # where the robot really is
+history, truth = [], []
+
+for t in range(30):
+    # sense: the real sensor is right 90% of the time
+    reading = world[cell] if rng.random() < 0.9 else 1 - world[cell]
+    belief = sense(belief, world, reading, 0.9, 0.1)
+    history.append(belief)
+    truth.append(cell)
+    # move: told to go 1 cell, really goes 0, 1 or 2
+    cell = (cell + rng.choice([0, 1, 2], p=[0.05, 0.9, 0.05])) % 20
+    belief = move(belief, 1, [0.05, 0.9, 0.05])
+
+im = plt.imshow(np.array(history), aspect="auto", origin="lower", extent=[0, 20, 0, 30], cmap="Oranges")
+plt.scatter(np.array(truth) + 0.5, np.arange(30) + 0.5, s=12, color="black", label="real robot")
+plt.colorbar(im, label="belief")
+plt.xlabel("position in the corridor (m)")
+plt.ylabel("reading number")
+plt.legend(loc="upper right")
+plt.title("The belief after each reading")
+plt.show()
+```
+
+Each row is the belief after one reading, darker for more likely. Early rows are pale and spread out. From the 14th reading on, the darkest cell in every row is the robot's real cell.
+
+<DeepDive title="The Bayes filter in general">
+For any state $x$ (a cell, a pose, a whole map), the Bayes filter alternates two lines:
+
+$$
+\begin{aligned}
+\overline{\text{bel}}(x_t) &= \int p(x_t \mid u_t, x_{t-1})\, \text{bel}(x_{t-1})\, dx_{t-1} && \text{(move, or predict)} \\
+\text{bel}(x_t) &= \eta\; p(z_t \mid x_t)\, \overline{\text{bel}}(x_t) && \text{(sense, or update)}
+\end{aligned}
+$$
+
+$p(x_t \mid u_t, x_{t-1})$ is the **motion model**, $p(z_t \mid x_t)$ the **measurement model**, and $\eta$ the normalising constant. It rests on the **Markov assumption**: given the current state, old measurements and commands tell you nothing more. Hidden things that change, like a person standing in front of a door, break that assumption, which is one reason real filters are less sure of themselves than the maths says they should be.
+
+Every filter in this course is this one, stored differently. The Kalman filter keeps $\text{bel}$ as a Gaussian, which stays Gaussian through both lines when the models are linear with Gaussian noise. The histogram filter stores it on a grid, which is what you've done here. The particle filter, next, stores it as samples.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **Bayes filter** repeats two updates: **sense** sharpens the belief, **move** blurs it.
+- Sense: multiply each cell by the reading's **likelihood** there, then normalise. That's Bayes' rule.
+- A sensor that's right 90% of the time is less convincing than it sounds when most places can fool it.
+- Move: shift the belief and blur it with the motion noise. That's a **convolution**.
+- Alternate the two and the belief sharpens onto the robot's real position.
+
+</Recap>
+
+Next: when a grid gets too big, swap the bars for a cloud of guesses.

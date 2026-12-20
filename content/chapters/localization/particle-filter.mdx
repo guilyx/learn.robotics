@@ -1,0 +1,231 @@
+## Guesses, not *cells*
+
+A grid belief over a 10 m × 10 m floor needs 360,000 numbers, and nearly all of them are close to zero nearly all of the time. Once the robot has a rough idea where it is, the grid spends most of its effort on places it has already ruled out.
+
+A **particle filter** keeps guesses instead. Each **particle** is one complete guess of the robot's pose, (x, y, θ), and carries a **weight**: how much that guess is trusted. Where particles crowd together, the robot is likely to be. Where there are none, it probably isn't. The cloud of particles *is* the belief.
+
+That has two big advantages:
+
+- The work goes where the robot might be. A few hundred guesses can cover a whole building at the start, then gather round the robot once it's found.
+- Any shape of belief comes for free. Two clumps of particles means "I'm in one of these two places", the multimodal belief a single bell curve couldn't hold.
+
+<Analogy title="A search party">
+A search party looking for a lost walker doesn't comb every square metre of the hills. Volunteers spread out. Whoever finds footprints calls the others over, and people searching empty valleys move to join them. After a while everyone is searching the same small area. Each volunteer is a particle, and following the footprints is resampling.
+</Analogy>
+
+---
+
+## Move, weigh, *resample*
+
+Here is a robot in a 10 m × 6 m room. It knows where three landmarks are (A, B and C) and it can measure its distance to each of them. It doesn't know where it is. Each round of the particle filter has three steps:
+
+1. **Move.** The robot drives a short way. Every particle moves as if it were the robot, using the distance and turn the wheels report, plus a little random noise of its own.
+2. **Weigh.** The robot measures its range to the landmarks. Each particle asks: *if I were the robot, what ranges would I see?* The closer its answer to the real ranges, the heavier it gets.
+3. **Resample.** Draw a fresh set of particles, picking each old one with a chance proportional to its weight. Heavy guesses get copied, light ones disappear, and every weight starts equal again.
+
+<ParticleSteps />
+
+Press the highlighted button, one step at a time. After the first weigh, a handful of guesses near the robot hold almost all the weight: the readout says about 6 of the 500 carry it. Resample, and the 500 new particles are copies of only 24 old ones, stacked on top of each other.
+
+Now move again. The copies fan out in different directions. They agree on *where* the robot is, but not which way it's facing. The next weigh keeps the ones that moved the way the robot did. From the third round on, the estimate (the orange ring, the weighted average of all the guesses) lands within 20 cm of the robot after every weigh.
+
+---
+
+## Weigh by the *evidence*
+
+A particle's weight comes from the **measurement model**: how likely the real reading is, if the particle were the robot. The range sensor's error is roughly Gaussian, so a particle whose predicted range is off by a little keeps most of its weight, and one that's off by a lot keeps almost none. With three landmarks, the particle's weight is the product of three such numbers, so it has to agree with all three ranges to stay heavy.
+
+The visual's filter assumes the ranges have a standard deviation of σ = 0.35 m.
+
+<Predict
+  question="Guess A predicts all three ranges exactly. Guess B gets two exactly but is 0.7 m off on the third (that's 2σ). How heavy is B, as a percentage of A?"
+  min={0}
+  max={100}
+  step={1}
+  unit="%"
+  answer={14}
+  tolerance={8}
+  explain="About 13.5%. A Gaussian falls to e^(−2²/2) = e^(−2) ≈ 0.135 of its peak at two standard deviations. One bad range is enough to sink a guess."
+/>
+
+<UnderTheHood title="The weight, in maths and in code">
+For a particle at $(x, y)$, the range it expects to landmark $j$ is $\hat z_j = \sqrt{(x_j - x)^2 + (y_j - y)^2}$. With measured ranges $z_j$, its weight is
+
+$$
+w \;\propto\; \prod_{j} \exp\!\left(-\frac{(z_j - \hat z_j)^2}{2\sigma^2}\right)
+$$
+
+The Gaussian's constant factor $1/(\sigma\sqrt{2\pi})$ is the same for every particle, so it cancels when you normalise and you can leave it out. Multiplying many small numbers can round down to exactly zero, so real code adds up logs instead, $\log w = -\sum_j (z_j - \hat z_j)^2 / 2\sigma^2$, and subtracts the largest log before calling `exp`.
+
+The real sensor in the visual has σ = 0.1 m, but the filter assumes 0.35 m. Assuming a slightly noisier sensor makes the filter forgive guesses that are close but not exact, which matters when no guess happens to be exact.
+
+The readout "guesses carrying the weight" is the **effective sample size**, $N_\text{eff} = 1 / \sum_i w_i^2$ with normalised weights. It's $N$ when all weights are equal and 1 when a single particle has all the weight.
+</UnderTheHood>
+
+---
+
+## Copy the *heavy* ones
+
+After weighing, most particles are nearly worthless: they're in places the measurements ruled out. If you kept them, you'd spend almost all your computing on guesses that no longer matter, and over a few rounds one particle would end up with almost all the weight. Resampling fixes that. It throws away the worthless guesses and spends their places on copies of the good ones, so the next move explores around the places that fit.
+
+<Quiz
+  question="After resampling, every particle has the same weight again. Where did the information from the weights go?"
+  options={["It's gone: resampling throws it away", "Into how many copies each guess got: heavy guesses now have several", "Into the particles' headings", "Into the motion noise"]}
+  answer={1}
+  feedback={["Not quite. The weights told you which places fit the measurement, and that's still there in where the particles are.", null, "Resampling copies whole guesses, headings included. It doesn't change any of them.", "The motion noise is added when the particles move, not when they're resampled."]}
+  explain="A guess with weight 0.3 among 8 particles gets about 2 or 3 copies; a guess with weight 0.01 usually gets none. The belief moves from the weights into the density of the cloud."
+/>
+
+<UnderTheHood title="Low-variance resampling">
+The obvious way to resample is to draw $N$ times at random, each draw picking particle $i$ with probability $w_i$. It works, but it's noisy: by bad luck a good guess can get no copies at all.
+
+**Low-variance resampling** (also called systematic resampling) uses one random number instead of $N$. Lay the weights end to end along a line from 0 to 1. Pick a random start $r$ between 0 and $1/N$, then drop $N$ pointers at $r, r + 1/N, r + 2/N, \dots$ Each pointer copies the particle whose stretch it lands in.
+
+<ResampleComb />
+
+A guess with weight $w$ always gets either $\lfloor Nw \rfloor$ or $\lceil Nw \rceil$ copies: guess 1 (28% of 8 = 2.24) gets 2 or 3, every time. Switch to independent draws and press **Draw again** a few times to see how much more that number jumps about. Low-variance resampling is also faster ($O(N)$ in one pass) and leaves the particles alone when all the weights are equal. You'll write it in the project.
+</UnderTheHood>
+
+---
+
+## A particle filter *in code*
+
+Back to the 20 m loop corridor with its three doors, the door sensor that's right 90% of the time and the robot that drives 1 m per step. This time the belief is 500 particles: plain positions in metres, no cells.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+DOORS = [3, 6, 13]   # each door spans 1 m: from 3 to 4 m, 6 to 7 m and 13 to 14 m
+
+def is_door(x):
+    """1 where position x (in metres, on the 20 m loop) is in front of a door, else 0. Works on arrays."""
+    return np.isin(np.floor(x).astype(int) % 20, DOORS).astype(int)
+```
+
+First, the weights. A particle in front of a door explains a "door" reading with likelihood `p_hit`; one in front of a wall explains it with `p_miss`. Same idea as the grid, but one number per particle instead of per cell.
+
+```python exercise title="weigh(particles, reading, p_hit=0.9, p_miss=0.1)" hint="np.where(is_door(particles) == reading, p_hit, p_miss) gives one likelihood per particle. Divide by its sum."
+import numpy as np
+
+def weigh(particles, reading, p_hit=0.9, p_miss=0.1):
+    # one normalised weight per particle
+    ...
+```
+
+```python tests
+import numpy as np
+_w = weigh(np.array([3.5, 0.5]), 1)
+assert np.allclose(_w, [0.9, 0.1]), "a 'door' reading: the particle at 3.5 m (a door) should get 0.9, the one at 0.5 m (a wall) 0.1"
+assert np.allclose(weigh(np.array([3.5, 0.5]), 0), [0.1, 0.9]), "a 'wall' reading should favour the particle in front of the wall"
+assert abs(weigh(np.linspace(0, 19.9, 200), 1).sum() - 1) < 1e-9, "the weights should add up to 1"
+```
+
+```python solution
+import numpy as np
+
+def weigh(particles, reading, p_hit=0.9, p_miss=0.1):
+    w = np.where(is_door(particles) == reading, p_hit, p_miss)
+    return w / w.sum()
+```
+
+Now resampling, the simple way: draw `len(particles)` indices at random, each with probability equal to its weight. `rng.choice(n, size=n, p=weights)` does exactly that.
+
+```python exercise title="resample(particles, weights, rng)" hint="idx = rng.choice(len(particles), size=len(particles), p=weights), then return particles[idx]."
+import numpy as np
+
+def resample(particles, weights, rng):
+    # a new array of particles, each picked with probability equal to its weight
+    ...
+```
+
+```python tests
+import numpy as np
+_rng = np.random.default_rng(0)
+_p = resample(np.array([1.0, 2.0, 3.0]), np.array([0.0, 1.0, 0.0]), _rng)
+assert len(_p) == 3, "return as many particles as you were given"
+assert np.all(_p == 2.0), "with all the weight on the particle at 2.0, every new particle should be a copy of it"
+_wt = np.array([3.0, 1.0] * 2000)
+_p = resample(np.array([0.0, 1.0] * 2000), _wt / _wt.sum(), _rng)
+assert abs(np.mean(_p == 0.0) - 0.75) < 0.03, f"particles at 0.0 hold 75% of the weight, so about 75% of the copies should be 0.0 (got {np.mean(_p == 0.0):.0%})"
+```
+
+```python solution
+import numpy as np
+
+def resample(particles, weights, rng):
+    idx = rng.choice(len(particles), size=len(particles), p=weights)
+    return particles[idx]
+```
+
+Put them in the loop: sense, weigh, resample, move.
+
+```python run autorun title="500 guesses in the corridor"
+rng = np.random.default_rng(8)
+n = 500
+particles = rng.uniform(0, 20, n)   # lost: guesses spread over the whole loop
+x = 0.5                             # where the robot really is
+snapshots = {}
+
+for t in range(25):
+    reading = is_door(x) if rng.random() < 0.9 else 1 - is_door(x)
+    particles = resample(particles, weigh(particles, reading), rng)
+    if t in (0, 3, 6, 24):
+        snapshots[t] = (particles.copy(), x)
+    # move: told to drive 1 m; the robot and every guess get their own noise
+    x = (x + 1 + rng.normal(0, 0.1)) % 20
+    particles = (particles + 1 + rng.normal(0, 0.2, n)) % 20
+
+fig, axes = plt.subplots(4, 1, sharex=True, figsize=(7, 6))
+for ax, (t, (p, xt)) in zip(axes, snapshots.items()):
+    for d in DOORS:
+        ax.axvspan(d, d + 1, alpha=0.15)
+    ax.hist(p, bins=np.arange(0, 20.25, 0.25))
+    ax.axvline(xt, color="black", linewidth=2)
+    ax.set_ylabel(f"reading {t + 1}")
+axes[0].set_title("Where the 500 guesses are (black line: the real robot)")
+axes[-1].set_xlabel("position in the corridor (m)")
+plt.show()
+```
+
+It's the same story as the grid, told with guesses. After the first reading they're everywhere. At the first door (reading 4) they gather into two clumps, at 3 m and 13 m. By reading 7 one clump is left, at the robot, and by reading 25 nearly 9 in 10 guesses are within half a metre of it.
+
+---
+
+## When the cloud is *wrong*
+
+A particle filter can only find the robot if some guess is near it. Here is the same room with only 50 guesses. Press **Auto** and watch the readouts.
+
+<ParticleSteps n0={50} />
+
+After the first weigh one guess holds almost all the weight, and resampling fills the cloud with copies of only two guesses. On the next round the estimate is close, within about 10 cm, but it's facing about 50° the wrong way, so every move carries the cloud further from the robot. By the fourth round the cloud is tight, about ±0.2 m, and more than a metre off. It looks confident and it's wrong. This is **particle deprivation**: no guess is left near the truth, so weighing has nothing good to pick. With 500 guesses, 30 runs with different random seeds all settled within 0.4 m of the robot by the 11th round.
+
+Two remedies are used together. Use enough particles to cover the space while the robot is lost (real systems use hundreds to a few thousand). And at every resample, swap a small share of the particles for fresh random guesses, so that if the cloud is wrong, some guess somewhere can still land near the truth.
+
+<DeepDive title="The kidnapped robot, and random injection">
+The hardest test for a localizer is the **kidnapped-robot problem**: pick the robot up and put it down somewhere else without telling it. Its belief is confident and wrong, which is worse than being lost. Here the filter runs by itself; kidnap the robot to the far side of its loop.
+
+<KidnapRecovery />
+
+With no random guesses the cloud can only creep, as the motion noise nudges guesses a few centimetres at a time towards poses that fit slightly better. In this room it usually takes around 20 moves to find the robot again; in a large building it may never manage it. With 1 particle in 10 replaced by a random guess at each resample, a few land near the robot, the next weigh makes them heavy, and it's usually found again in about 7 moves.
+
+Injecting a fixed share all the time costs accuracy while the robot is well localized. **Augmented MCL** injects only when it's needed: it keeps a short-term and a long-term average of the raw weights, and when the short-term average drops below the long-term one (the measurements suddenly fit worse than usual), it injects random particles with probability $\max(0,\, 1 - w_\text{fast}/w_\text{slow})$. **KLD-sampling** (Fox, 2003) adapts the number of particles instead: many while the cloud is spread out, few once it has converged. ROS's AMCL package, which you'll use in the Autonomous navigation chapter, combines both.
+
+The particle filter goes back to Gordon, Salmond and Smith's bootstrap filter (1993). Dellaert, Fox, Burgard and Thrun applied it to robot localization in 1999 and called it **Monte Carlo localization**.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **particle filter** stores the belief as a cloud of guesses (**particles**), each with a **weight**.
+- Each round: **move** every particle with the odometry plus noise, **weigh** it by how well it explains the measurement, **resample** in proportion to the weights.
+- The weight for several measurements is a **product of Gaussians**: a guess has to agree with every one.
+- **Low-variance resampling** uses one random number and keeps the copy counts steady.
+- Too few particles and the cloud can settle on the wrong place (**particle deprivation**). Random injection lets it recover, even from a **kidnapping**.
+
+</Recap>
+
+Next: the project. You'll write Monte Carlo localization for a robot in a room with four landmarks.

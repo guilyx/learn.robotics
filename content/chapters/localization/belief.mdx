@@ -1,0 +1,187 @@
+## Where *am I*?
+
+Switch a delivery robot on in the middle of an office and ask it to fetch a parcel from room 12. Before it can plan a route, it has to answer a question you never think about: where am I?
+
+Working out where a robot is on a map it already has is called **localization**. The map says where the walls and doors are. The robot has to work out where *it* is among them.
+
+No single sensor tells it:
+
+- **Wheel encoders** count how far the wheels have turned since the robot was switched on. That says how far it has driven, not where it started, and small errors pile up the further it goes.
+- **GPS** doesn't reach inside buildings. Outdoors it's good to a few metres, too coarse to tell one doorway from the next.
+
+So the robot works it out from what it senses: a door here, a blank wall there. The trouble is that many places look alike.
+
+<Analogy title="A power cut in a hotel">
+The lights go out while you're walking down a long hotel corridor. You run a hand along the wall and feel a door frame. Which door is it? It could be any of them. You don't pick one and forget the rest. You keep them all in mind, and as you walk on and feel more doors and longer stretches of wall, the options narrow down. A robot's belief works the same way.
+</Analogy>
+
+---
+
+## One number per *cell*
+
+Start with the simplest world there is: a corridor 20 m long with doors in three places. Chop it into 20 **cells**, 1 m each.
+
+Instead of one answer, the robot keeps one probability for every cell: how likely it is to be there. That list of 20 numbers is its **belief**. It follows two rules:
+
+- each probability is between 0 and 1 (0% and 100%),
+- together they add up to 1, because the robot is certainly *somewhere* in the corridor.
+
+<Predict
+  question="The robot has just been switched on and has no idea where it is. What probability should it give each of the 20 cells?"
+  min={0}
+  max={20}
+  step={1}
+  unit="%"
+  answer={5}
+  tolerance={1}
+  explain="With no reason to prefer any cell, every cell gets the same share: 100% ÷ 20 = 5%."
+/>
+
+---
+
+## Place your *bets*
+
+<CorridorBelief />
+
+A robot that knows nothing has a flat belief, 5% on every cell. A belief that's the same everywhere is called **uniform**. Switch to **Sees a door**: once the robot sees a door (with a sensor that never lies, for now), only the three door cells are possible, so each gets a third. The real robot is hidden. The bars are all the robot itself has to go on.
+
+A belief is how you'd spread your bets if you had to bet on where the robot is. Switch to **Your bets**. You have 12 chips. The robot has just seen a door, and you know the map. Tap cells to place your chips, then show the real robot.
+
+Put all 12 chips on one door and you're right one time in three, and lose the lot the other two times. Put 4 on each door and a third of your stake is always on the right cell. A chip on a wall is wasted: the robot can't be there.
+
+<Quiz
+  question="Real door sensors make mistakes: now and then one reports a door in front of a blank wall. After one 'door' reading from a sensor like that, which belief is most honest?"
+  options={["A third on each door and nothing anywhere else", "Most of it on the three doors, with a little left on every wall cell", "5% on every cell, since the sensor can't be trusted", "All of it on the middle door"]}
+  answer={1}
+  feedback={["That's right for a sensor that never lies. This one sometimes does, so the wall cells can't be ruled out completely.", null, "It's right far more often than it's wrong, so the reading still tells you something.", "Nothing singles out the middle door."]}
+  explain="The doors explain the reading best, so they get most of the belief. A false reading in front of a wall is possible, so every wall cell keeps a little. Next lesson you'll work out exactly how much."
+/>
+
+---
+
+## Three *peaks*
+
+A belief with more than one peak is called **multimodal**. "I'm at one of these three doors" is a perfectly normal thing for a lost robot to believe.
+
+The Kalman filter from the previous chapter can't hold that belief. It keeps one bell curve (a Gaussian): one mean, one spread, one peak. Here is the closest a single bell curve gets, with the same mean and spread as the three spikes.
+
+<OneBumpOrThree />
+
+Its peak is at 7.8 m, in front of a blank wall, and it gives the three doors only 18% between them. The place the bell curve likes best is a place the robot can't be. Now drag the doors next to each other. When the possibilities sit together, one bump is a fair summary. When they're spread out, it isn't.
+
+<KeyIdea>
+A belief can have several *peaks*. One bell curve can't, so localization needs something more flexible.
+</KeyIdea>
+
+<UnderTheHood title="How that bell curve was fitted">
+Call the cell from $i$ to $i + 1$ metres position $i + 0.5$. The doors are in cells 3, 6 and 13, so the three spikes sit at 3.5 m, 6.5 m and 13.5 m, a third each. The bell curve with the same mean and spread has
+
+$$
+\mu = \tfrac{1}{3}(3.5 + 6.5 + 13.5) = 7.83 \text{ m}, \qquad \sigma = \sqrt{\tfrac{1}{3}\textstyle\sum_k (x_k - \mu)^2} = 4.19 \text{ m}
+$$
+
+The chance it gives the doors is the area under the curve over 3–4 m, 6–7 m and 13–14 m, which comes to about 18%. The spikes give them 100%.
+</UnderTheHood>
+
+---
+
+## Beliefs *in code*
+
+A belief over cells is a NumPy array with one entry per cell. Here are the two beliefs from the corridor.
+
+```python run title="Two beliefs as arrays"
+import numpy as np
+import matplotlib.pyplot as plt
+
+world = np.zeros(20, dtype=int)     # 0 = wall, 1 = door
+world[[3, 6, 13]] = 1
+
+lost = np.full(20, 1 / 20)
+seen_door = world / world.sum()     # an equal share on every door cell
+
+print("lost adds up to:       ", lost.sum())
+print("seen_door adds up to:  ", seen_door.sum())
+print("chance it's in the first 10 m:", round(seen_door[:10].sum(), 3))
+
+cells = np.arange(20) + 0.5
+plt.bar(cells - 0.2, lost, width=0.4, label="lost")
+plt.bar(cells + 0.2, seen_door, width=0.4, label="seen a door")
+plt.xlabel("position in the corridor (m)")
+plt.ylabel("probability")
+plt.legend()
+plt.title("Two beliefs")
+plt.show()
+```
+
+When you update a belief (next lesson), its numbers stop adding up to 1. Putting them back is called **normalising**: divide every number by their total. The shape stays the same; only the scale changes.
+
+```python exercise title="normalise(weights)" hint="Divide the whole array by its sum: weights / weights.sum(). That makes a new array and leaves the old one alone."
+import numpy as np
+
+def normalise(weights):
+    # return a new array, the same shape as weights, that adds up to 1
+    ...
+```
+
+```python tests
+import numpy as np
+_b = normalise(np.array([1.0, 1.0, 2.0]))
+assert np.allclose(_b, [0.25, 0.25, 0.5]), "[1, 1, 2] should become [0.25, 0.25, 0.5]"
+assert abs(normalise(np.array([0.02, 0.03, 0.05])).sum() - 1) < 1e-12, "the result should add up to 1"
+_w = np.array([3.0, 1.0])
+normalise(_w)
+assert np.allclose(_w, [3.0, 1.0]), "return a new array; don't change the one you were given"
+```
+
+```python solution
+import numpy as np
+
+def normalise(weights):
+    return weights / weights.sum()
+```
+
+---
+
+## How fine a *grid*?
+
+Cells 1 m long are coarse. A robot that only knows which metre it's in can't line up with a doorway. Real robots use cells of 5 or 10 cm. And a robot on a floor has three numbers to pin down, not one: x, y and its heading θ. Its belief needs a cell for every combination of the three.
+
+<Quiz
+  question="A robot keeps a belief over a 10 m × 10 m floor, with 10 cm cells and a heading every 10°. How many probabilities is that?"
+  options={["3,600", "36,000", "360,000", "36 million"]}
+  answer={2}
+  feedback={["That's 100 positions × 36 headings. There are 100 cells along each side, so 10,000 positions.", "Close, but there are 10,000 positions (100 × 100), each with 36 headings.", null, "Too many: that would need 1 cm cells."]}
+  explain="100 cells along x × 100 along y × 36 headings = 360,000 numbers, and every one of them is updated each time the robot moves or senses."
+/>
+
+A computer can handle that a few times a second. But it grows fast: halve the cell size and you need four times as many cells; map a whole building and it multiplies again. In two lessons you'll meet a way round it: keep guesses only where the robot might really be.
+
+<DeepDive title="Belief, written properly">
+In probabilistic robotics the belief at time $t$ is
+
+$$
+\text{bel}(x_t) = p(x_t \mid z_{1:t},\, u_{1:t})
+$$
+
+the probability of each possible state $x_t$, given every measurement $z_1, \dots, z_t$ and every motion command $u_1, \dots, u_t$ so far. With a finite list of cells it's a probability for each cell; with continuous poses it's a density.
+
+Keeping that belief on a grid and updating it is called a **histogram filter** or **grid localization**. When it's used to localize on a map, it's also called **Markov localization**. Grids can represent any shape of belief, multimodal or not, and every update costs the same. Their weakness is size: the number of cells grows exponentially with the number of state variables. A grid of this kind guided the RHINO tour-guide robot round the Deutsches Museum in Bonn in 1997.
+
+For the full story, see Thrun, Burgard and Fox, *Probabilistic Robotics* (2005): chapter 2 for the belief and the Bayes filter, chapter 4 for histogram and particle filters, and chapter 8 for grid and Monte Carlo localization.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- **Localization** is working out where the robot is on a map it already has.
+- A **belief** gives every possible place a probability, and the probabilities add up to 1.
+- Lost means **uniform**: the same probability everywhere.
+- Beliefs can be **multimodal**, with several peaks. A single bell curve can't represent that.
+- **Normalising** (dividing by the total) brings a belief back to adding up to 1.
+
+</Recap>
+
+Next: how the belief changes when the robot moves and when it senses.

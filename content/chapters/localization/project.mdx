@@ -1,0 +1,444 @@
+## Project: Monte Carlo *localization*
+
+<Brief
+  goal="Write a particle filter from scratch and use it to find a robot in a room with four landmarks."
+  time="30 min"
+  skills={["Particle filters", "Motion models", "Measurement models", "Low-variance resampling", "NumPy"]}
+>
+
+A robot is switched on somewhere in a 10 m × 10 m room. It knows the room's four landmarks (beacons at known spots) and can measure its range to each one, with about 30 cm of noise. Its wheels report the speed and turn rate it asked for, but they never deliver exactly that. You'll build Monte Carlo localization one piece at a time, then run it and watch a thousand guesses close in on the robot.
+
+</Brief>
+
+The code cells in this project share memory, like a notebook. Run them in order. Your code is saved, so you can leave and come back.
+
+```python setup
+import numpy as np
+import matplotlib.pyplot as plt
+
+ROOM = 10.0                       # the room is 10 m × 10 m
+LANDMARKS = np.array([[1.5, 8.0], [8.5, 8.8], [7.8, 1.6], [2.6, 2.4]])   # (x, y) of the four beacons
+DT = 0.5                          # seconds per step
+STEPS = 60                        # 30 s of driving
+SIGMA_Z = 0.3                     # range noise, m
+SIGMA_V = 0.1                     # how unsure the filter is about the speed, m/s
+SIGMA_OMEGA = 0.15                # ... and about the turn rate, rad/s
+
+def _drive(seed=7):
+    rng = np.random.default_rng(seed)
+    t = np.arange(STEPS) * DT
+    v = np.full(STEPS, 0.6)                    # commanded speed
+    omega = 0.25 + 0.2 * np.sin(0.5 * t)       # commanded turn rate
+    truth = np.zeros((STEPS + 1, 3))
+    truth[0] = [5.0, 2.4, 0.0]
+    z = np.zeros((STEPS, len(LANDMARKS)))
+    for k in range(STEPS):
+        x, y, th = truth[k]
+        vk = v[k] + rng.normal(0, 0.05)        # the wheels never do exactly what they're told
+        wk = omega[k] + rng.normal(0, 0.05)
+        x, y = x + vk * np.cos(th) * DT, y + vk * np.sin(th) * DT
+        th = np.arctan2(np.sin(th + wk * DT), np.cos(th + wk * DT))
+        truth[k + 1] = [x, y, th]
+        z[k] = np.hypot(LANDMARKS[:, 0] - x, LANDMARKS[:, 1] - y) + rng.normal(0, SIGMA_Z, len(LANDMARKS))
+    return v, omega, truth, z
+
+V, OMEGA, TRUTH, Z = _drive()
+
+def _draw_room(ax=None):
+    ax = ax or plt.gca()
+    ax.scatter(LANDMARKS[:, 0], LANDMARKS[:, 1], marker="D", s=60, label="landmarks", zorder=3)
+    ax.set_xlim(0, ROOM)
+    ax.set_ylim(0, ROOM)
+    ax.set_aspect("equal")
+```
+
+---
+
+<Milestone n={1} title="Scatter the guesses" />
+
+Here is what you have to work with. `V[k]` and `OMEGA[k]` are the speed (m/s) and turn rate (rad/s) the robot asked for at step `k`. `Z[k]` holds the four ranges it measured after that step. `TRUTH` is where it really was, which the filter never sees: you'll only use it to mark your work.
+
+```python run title="The room and the robot's real path"
+print("commands at step 0: v =", V[0], "m/s, omega =", round(OMEGA[0], 3), "rad/s")
+print("ranges after step 0:", np.round(Z[0], 2), "m")
+
+_draw_room()
+plt.plot(TRUTH[:, 0], TRUTH[:, 1], label="real path (hidden from the filter)")
+plt.legend(loc="upper center")
+plt.title("The room")
+plt.show()
+```
+
+The robot has no idea where it starts, so the first guesses should cover the whole room: x and y anywhere from 0 to 10 m, and any heading from −π to π. Store the particles as an array with one row per guess and three columns, `x, y, theta`.
+
+```python exercise title="init_particles(n, rng)" hint="Draw three columns with rng.uniform: (0, ROOM, n), (0, ROOM, n) and (-np.pi, np.pi, n). Stack them side by side with np.column_stack."
+import numpy as np
+
+def init_particles(n, rng):
+    # an (n, 3) array of guesses (x, y, theta), spread uniformly over the room and all headings
+    ...
+```
+
+```python tests
+import numpy as np
+_p = init_particles(5000, np.random.default_rng(0))
+assert _p.shape == (5000, 3), f"expected an array of shape (5000, 3), got {np.shape(_p)}"
+assert _p[:, 0].min() >= 0 and _p[:, 0].max() <= ROOM and _p[:, 1].min() >= 0 and _p[:, 1].max() <= ROOM, "x and y should stay inside the room, between 0 and 10 m"
+assert abs(_p[:, 0].mean() - 5) < 0.2 and abs(_p[:, 1].mean() - 5) < 0.2, "the guesses should be spread evenly over the room (mean x and y near 5 m)"
+assert _p[:, 2].min() >= -np.pi and _p[:, 2].max() <= np.pi and _p[:, 2].std() > 1.5, "headings should cover the whole circle, from -pi to pi"
+```
+
+```python solution
+import numpy as np
+
+def init_particles(n, rng):
+    return np.column_stack([
+        rng.uniform(0, ROOM, n),
+        rng.uniform(0, ROOM, n),
+        rng.uniform(-np.pi, np.pi, n),
+    ])
+```
+
+---
+
+<Milestone n={2} title="Move every guess" />
+
+The motion update. Every particle drives the commanded `v` and `omega` for `dt` seconds with the unicycle model from chapter 1, but with its own random error: add `rng.normal(0, SIGMA_V, n)` to the speed and `rng.normal(0, SIGMA_OMEGA, n)` to the turn rate. That noise is what lets the cloud follow a robot whose wheels slip.
+
+Move x and y along the *old* heading, then update the heading and wrap it back into −π to π (`np.arctan2(np.sin(a), np.cos(a))` does that for a whole array).
+
+```python exercise title="predict(particles, v, omega, dt, rng)" hint="vs = v + rng.normal(0, SIGMA_V, n) and ws = omega + rng.normal(0, SIGMA_OMEGA, n). New x = x + vs*cos(theta)*dt, new y = y + vs*sin(theta)*dt, new theta = theta + ws*dt (then wrap). Return np.column_stack of the three."
+import numpy as np
+
+def predict(particles, v, omega, dt, rng):
+    # return a NEW (n, 3) array: every guess moved by its own noisy copy of (v, omega)
+    ...
+```
+
+```python tests
+import numpy as np
+_rng = np.random.default_rng(1)
+_p0 = np.zeros((20000, 3))
+_p1 = predict(_p0, 1.0, 0.0, 1.0, _rng)
+assert _p1.shape == (20000, 3), "return an array the same shape as the particles"
+assert np.all(_p0 == 0), "don't change the array you were given; return a new one"
+assert abs(_p1[:, 0].mean() - 1.0) < 0.01, "facing +x at 1 m/s for 1 s, the guesses should move about 1 m along x on average"
+assert abs(_p1[:, 0].std() - SIGMA_V) < 0.01, f"the spread in distance should come from SIGMA_V (expected about {SIGMA_V} m, got {_p1[:, 0].std():.3f})"
+_p2 = predict(_p0, 1.0, 1.0, 1.0, _rng)
+assert abs(_p2[:, 1].mean()) < 0.01, "move x and y along the OLD heading, before turning"
+assert abs(_p2[:, 2].mean() - 1.0) < 0.01, "the heading should grow by omega * dt on average"
+_p3 = predict(np.tile([0.0, 0.0, 3.1], (1000, 1)), 0.0, 1.0, 1.0, _rng)
+assert np.all(np.abs(_p3[:, 2]) <= np.pi), "wrap the heading back into -pi to pi"
+```
+
+```python solution
+import numpy as np
+
+def predict(particles, v, omega, dt, rng):
+    n = len(particles)
+    vs = v + rng.normal(0, SIGMA_V, n)
+    ws = omega + rng.normal(0, SIGMA_OMEGA, n)
+    x, y, theta = particles[:, 0], particles[:, 1], particles[:, 2]
+    new_theta = theta + ws * dt
+    return np.column_stack([
+        x + vs * np.cos(theta) * dt,
+        y + vs * np.sin(theta) * dt,
+        np.arctan2(np.sin(new_theta), np.cos(new_theta)),
+    ])
+```
+
+```python run title="One guess, copied 300 times, driving blind"
+_rng = np.random.default_rng(0)
+_cloud = np.tile([2.0, 5.0, 0.0], (300, 1))   # 300 copies of one guess
+for k in range(10):
+    _cloud = predict(_cloud, 0.6, 0.3, DT, _rng)
+    if k in (1, 5, 9):
+        plt.scatter(_cloud[:, 0], _cloud[:, 1], s=5, label=f"after {(k + 1) * DT:.0f} s")
+plt.scatter([2.0], [5.0], marker="x", s=80, color="black", label="start")
+plt.axis("equal")
+plt.legend()
+plt.title("Motion noise spreads the guesses")
+plt.show()
+```
+
+The copies start in one spot. After 1 s they're within a few centimetres of each other; after 5 s they're smeared over about a metre. A small doubt about speed and turn rate grows into a big doubt about position, which is exactly why the filter needs measurements.
+
+---
+
+<Milestone n={3} title="Score each guess" />
+
+The measurement model. For every particle, work out the range it *expects* to each landmark, compare with the measured ranges `z`, and turn the differences into a weight: a product of Gaussians, one per landmark.
+
+$$
+w = \prod_{j} \exp\!\left(-\frac{(z_j - \hat z_j)^2}{2\sigma^2}\right) = \exp\!\left(-\frac{1}{2}\sum_j \left(\frac{z_j - \hat z_j}{\sigma}\right)^2\right)
+$$
+
+You can do it for all particles and all landmarks at once. `particles[:, 0:1] - landmarks[:, 0]` broadcasts an (n, 1) column against a row of 4 into an (n, 4) table of x differences.
+
+```python exercise title="weigh(particles, z, landmarks, sigma)" hint="d = np.hypot(particles[:, 0:1] - landmarks[:, 0], particles[:, 1:2] - landmarks[:, 1]) is an (n, m) table of expected ranges. Return np.exp(-0.5 * np.sum(((z - d) / sigma) ** 2, axis=1))."
+import numpy as np
+
+def weigh(particles, z, landmarks, sigma):
+    # one weight per particle (not normalised yet): a product of Gaussians over the landmarks
+    ...
+```
+
+```python tests
+import numpy as np
+_lm = np.array([[0.0, 0.0], [4.0, 0.0]])
+_p = np.array([[1.0, 0.0, 0.0], [1.3, 0.0, 2.0], [3.0, 3.0, 0.0]])
+_w = weigh(_p, np.array([1.0, 3.0]), _lm, 0.3)
+assert np.shape(_w) == (3,), f"return one weight per particle, shape (3,), not {np.shape(_w)}"
+assert abs(_w[0] - 1.0) < 1e-9, "a guess whose expected ranges match the measurement exactly should get weight 1"
+assert abs(_w[1] - np.exp(-1.0)) < 1e-9, "0.3 m off on both ranges (1 sigma each) should give exp(-1/2) * exp(-1/2) = exp(-1)"
+assert _w[2] < 1e-6, "a guess far from where the ranges say should get almost no weight"
+```
+
+```python solution
+import numpy as np
+
+def weigh(particles, z, landmarks, sigma):
+    d = np.hypot(particles[:, 0:1] - landmarks[:, 0], particles[:, 1:2] - landmarks[:, 1])
+    return np.exp(-0.5 * np.sum(((z - d) / sigma) ** 2, axis=1))
+```
+
+---
+
+<Milestone n={4} title="Normalise" />
+
+Weights only mean something relative to each other, so scale them to add up to 1. One catch: if every guess is far from the truth, every weight can round down to exactly 0, and dividing by a total of 0 gives `nan`. When that happens, the safest answer is "I've learned nothing": equal weights for everyone.
+
+```python exercise title="normalise(weights)" hint="total = weights.sum(). If total is 0 (or not finite, check with np.isfinite), return np.full(len(weights), 1 / len(weights)). Otherwise return weights / total."
+import numpy as np
+
+def normalise(weights):
+    # weights that add up to 1; equal weights if they were all zero
+    ...
+```
+
+```python tests
+import numpy as np
+assert np.allclose(normalise(np.array([1.0, 1.0, 2.0])), [0.25, 0.25, 0.5]), "[1, 1, 2] should become [0.25, 0.25, 0.5]"
+_z = normalise(np.zeros(4))
+assert np.all(np.isfinite(_z)) and np.allclose(_z, 0.25), "all-zero weights should become equal weights (0.25 each for 4), not nan"
+_w = np.array([2.0, 6.0])
+normalise(_w)
+assert np.allclose(_w, [2.0, 6.0]), "return a new array; don't change the one you were given"
+```
+
+```python solution
+import numpy as np
+
+def normalise(weights):
+    total = weights.sum()
+    if not np.isfinite(total) or total <= 0:
+        return np.full(len(weights), 1 / len(weights))
+    return weights / total
+```
+
+Try it on a thousand guesses scattered over the room, scored against the first measurement.
+
+```python run title="The first weigh"
+_p = init_particles(1000, np.random.default_rng(0))
+_w = normalise(weigh(_p, Z[0], LANDMARKS, SIGMA_Z))
+print(f"effective number of guesses: {1 / np.sum(_w ** 2):.1f} out of 1000")
+print(f"the 10 heaviest hold {np.sort(_w)[-10:].sum():.0%} of the weight")
+
+_draw_room()
+plt.scatter(_p[:, 0], _p[:, 1], s=2 + 2000 * _w, alpha=0.6, label="guesses (size = weight)")
+plt.scatter([TRUTH[1, 0]], [TRUTH[1, 1]], marker="x", s=120, color="black", label="real robot")
+plt.legend(loc="upper center")
+plt.title("One measurement, a thousand guesses")
+plt.show()
+```
+
+One set of four ranges is enough to make a handful of guesses near the robot carry almost everything: about 5 effective guesses out of 1000, with the heaviest 10 holding 93% of the weight.
+
+---
+
+<Milestone n={5} title="Low-variance resampling" />
+
+Now resample: build a new set of `n` particles, copying each old one in proportion to its weight. Use the low-variance method from the lesson:
+
+1. Pick one random start `r` between 0 and `1/n` with `rng.uniform(0, 1 / n)`.
+2. Make `n` evenly spaced pointers: `r + np.arange(n) / n`.
+3. For each pointer, find the particle whose stretch of the cumulative weights it lands in. `np.searchsorted(np.cumsum(weights), pointers)` does that for all of them at once.
+
+Rounding can leave the last cumulative weight a hair under 1, so clip the indices to `n - 1`.
+
+```python exercise title="low_variance_resample(particles, weights, rng)" hint="n = len(particles); pointers = rng.uniform(0, 1 / n) + np.arange(n) / n; idx = np.searchsorted(np.cumsum(weights), pointers); return particles[np.minimum(idx, n - 1)]."
+import numpy as np
+
+def low_variance_resample(particles, weights, rng):
+    # n new particles: one random start, n evenly spaced pointers along the cumulative weights
+    ...
+```
+
+```python tests
+import numpy as np
+_rng = np.random.default_rng(3)
+_p = np.arange(4.0).reshape(4, 1) * np.ones((4, 3))
+_r = low_variance_resample(_p, np.array([0.0, 0.0, 1.0, 0.0]), _rng)
+assert _r.shape == (4, 3), "return as many particles as you were given, with all three columns"
+assert np.all(_r == 2.0), "with all the weight on particle 2, every new particle should be a copy of it"
+_r = low_variance_resample(_p, np.full(4, 0.25), _rng)
+assert np.array_equal(np.sort(_r[:, 0]), [0, 1, 2, 3]), "with equal weights, low-variance resampling keeps each particle exactly once"
+_r = low_variance_resample(_p, np.array([0.5, 0.25, 0.25, 0.0]), _rng)
+assert list(np.bincount(_r[:, 0].astype(int), minlength=4)) == [2, 1, 1, 0], "weights [0.5, 0.25, 0.25, 0] over 4 particles should give exactly 2, 1, 1 and 0 copies"
+for _ in range(50):
+    _c = np.bincount(low_variance_resample(np.arange(8.0).reshape(8, 1), np.array([0.28, 0.05, 0.05, 0.17, 0.12, 0.05, 0.22, 0.06]), _rng)[:, 0].astype(int), minlength=8)
+    assert _c[0] in (2, 3), "a particle with weight 0.28 among 8 should always get 2 or 3 copies (use ONE random start)"
+```
+
+```python solution
+import numpy as np
+
+def low_variance_resample(particles, weights, rng):
+    n = len(particles)
+    pointers = rng.uniform(0, 1 / n) + np.arange(n) / n
+    idx = np.searchsorted(np.cumsum(weights), pointers)
+    return particles[np.minimum(idx, n - 1)]
+```
+
+---
+
+<Milestone n={6} title="Where is it?" />
+
+The filter's answer is the weighted average of the guesses. For x and y that's `np.sum(weights * x)`. Headings need care: the average of 179° and −179° should be 180°, not 0°. Average the directions instead, as arrows: add up `weights * cos(theta)` and `weights * sin(theta)`, then take `np.arctan2` of the two sums.
+
+```python exercise title="estimate(particles, weights)" hint="x = np.sum(weights * particles[:, 0]), the same for y. theta = np.arctan2(np.sum(weights * np.sin(particles[:, 2])), np.sum(weights * np.cos(particles[:, 2]))). Return np.array([x, y, theta])."
+import numpy as np
+
+def estimate(particles, weights):
+    # the weighted mean pose, as np.array([x, y, theta])
+    ...
+```
+
+```python tests
+import numpy as np
+_p = np.array([[0.0, 0.0, 0.0], [4.0, 2.0, 0.0]])
+_e = estimate(_p, np.array([0.75, 0.25]))
+assert np.shape(_e) == (3,), "return np.array([x, y, theta])"
+assert abs(_e[0] - 1.0) < 1e-9 and abs(_e[1] - 0.5) < 1e-9, "the weighted mean of x = 0 and 4 with weights 0.75 and 0.25 is 1.0 (and 0.5 for y)"
+_h = estimate(np.array([[0, 0, np.radians(179)], [0, 0, np.radians(-179)]]), np.array([0.5, 0.5]))
+assert abs(abs(_h[2]) - np.pi) < 1e-6, "the average of 179° and -179° should be 180°, not 0°: average sin and cos, then use arctan2"
+```
+
+```python solution
+import numpy as np
+
+def estimate(particles, weights):
+    x = np.sum(weights * particles[:, 0])
+    y = np.sum(weights * particles[:, 1])
+    theta = np.arctan2(np.sum(weights * np.sin(particles[:, 2])), np.sum(weights * np.cos(particles[:, 2])))
+    return np.array([x, y, theta])
+```
+
+---
+
+<Milestone n={7} title="Close the loop" />
+
+Put it all together. Start from scattered guesses, then for every step `k`:
+
+1. **Move** every guess with `V[k]` and `OMEGA[k]`.
+2. **Weigh** them against the ranges `Z[k]` (with `SIGMA_Z`) and normalise.
+3. **Record** the estimate, and a copy of the particles so you can plot them.
+4. **Resample.**
+
+Return the estimates as a (STEPS, 3) array, and the list of particle clouds.
+
+```python exercise title="run_mcl(n, rng)" hint="Inside the loop: particles = predict(particles, V[k], OMEGA[k], DT, rng); weights = normalise(weigh(particles, Z[k], LANDMARKS, SIGMA_Z)); estimates.append(estimate(particles, weights)); clouds.append(particles.copy()); particles = low_variance_resample(particles, weights, rng)."
+import numpy as np
+
+def run_mcl(n, rng):
+    particles = init_particles(n, rng)
+    estimates, clouds = [], []
+    for k in range(STEPS):
+        # move, weigh + normalise, record, resample
+        ...
+    return np.array(estimates), clouds
+```
+
+```python tests
+import numpy as np
+_est, _clouds = run_mcl(1000, np.random.default_rng(1))
+assert np.shape(_est) == (STEPS, 3), f"return one estimate per step: shape ({STEPS}, 3), got {np.shape(_est)}"
+assert len(_clouds) == STEPS, "keep one copy of the particles per step"
+_err = np.hypot(_est[:, 0] - TRUTH[1:, 0], _est[:, 1] - TRUTH[1:, 1])
+assert _err[-1] < 0.3, f"by the end the estimate should be within 0.3 m of the robot, but it's {_err[-1]:.2f} m off"
+assert _err[-20:].mean() < 0.3, f"over the last 20 steps the average error should be under 0.3 m (got {_err[-20:].mean():.2f} m)"
+```
+
+```python solution
+import numpy as np
+
+def run_mcl(n, rng):
+    particles = init_particles(n, rng)
+    estimates, clouds = [], []
+    for k in range(STEPS):
+        particles = predict(particles, V[k], OMEGA[k], DT, rng)
+        weights = normalise(weigh(particles, Z[k], LANDMARKS, SIGMA_Z))
+        estimates.append(estimate(particles, weights))
+        clouds.append(particles.copy())
+        particles = low_variance_resample(particles, weights, rng)
+    return np.array(estimates), clouds
+```
+
+```python run title="Watch it find the robot"
+est, clouds = run_mcl(1000, np.random.default_rng(1))
+err = np.hypot(est[:, 0] - TRUTH[1:, 0], est[:, 1] - TRUTH[1:, 1])
+heading_err = np.degrees(np.abs(np.arctan2(np.sin(est[:, 2] - TRUTH[1:, 2]), np.cos(est[:, 2] - TRUTH[1:, 2]))))
+print(f"final position error: {err[-1]:.2f} m, heading error: {heading_err[-1]:.0f}°")
+print(f"average error over the last 20 steps: {err[-20:].mean():.2f} m")
+
+fig, axes = plt.subplots(1, 4, figsize=(12, 3.4))
+for ax, k in zip(axes, [0, 1, 10, STEPS - 1]):
+    _draw_room(ax)
+    ax.scatter(clouds[k][:, 0], clouds[k][:, 1], s=1, alpha=0.4)
+    ax.scatter([TRUTH[k + 1, 0]], [TRUTH[k + 1, 1]], marker="x", s=80, color="black")
+    ax.set_title(f"after step {k + 1}")
+plt.show()
+
+fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4))
+_draw_room(a)
+a.plot(TRUTH[:, 0], TRUTH[:, 1], label="real path")
+a.plot(est[:, 0], est[:, 1], "--", label="estimate")
+a.legend(loc="upper center")
+a.set_title("Path")
+b.plot(np.arange(1, STEPS + 1) * DT, err)
+b.axhline(0.3, linestyle="--", linewidth=1)
+b.set_xlabel("time (s)")
+b.set_ylabel("position error (m)")
+b.set_title("Error")
+plt.show()
+```
+
+After the first step the guesses are still everywhere. One step later about half of them are within half a metre of the robot. From then on the cloud rides along with it: nearly every guess within half a metre, most within 30 cm. The estimate stays within 30 cm of the robot for the whole drive and ends about 7 cm off.
+
+---
+
+## You built *Monte Carlo localization*
+
+You wrote a complete particle filter: scatter guesses, move them with a noisy motion model, score them with a product of Gaussians, resample with one random number, and read off the weighted mean. It found a robot that started out with no idea where it was. The robot on this course's home page runs the same loop, with a laser scanner in place of the beacons.
+
+<Recap>
+
+- `init_particles`: a **uniform** belief, as a cloud of guesses.
+- `predict`: the **motion update**. Every guess moves with its own noisy copy of the command.
+- `weigh` + `normalise`: the **measurement update**, a product of Gaussians, with a safety net for all-zero weights.
+- `low_variance_resample`: copies in proportion to weight, with **one** random number.
+- `estimate`: the weighted mean, with headings averaged as directions.
+
+</Recap>
+
+<Stretch>
+
+- Run `run_mcl(100, np.random.default_rng(s))` for seeds `s` from 0 to 29. In how many runs does the final error exceed 0.3 m? Try 300 guesses. Why do fewer guesses fail more often?
+- Make the filter overconfident: weigh with `sigma = 0.05` instead of `SIGMA_Z`. What happens to the cloud, and why?
+- Add random injection: after resampling, replace 5% of the particles with `init_particles`. How much worse is the error while it's tracking?
+- Use only the first two landmarks (`LANDMARKS[:2]`, `Z[:, :2]`). Two ranges fit two mirror-image spots. Does the cloud split? Does the robot's motion ever settle which one is right?
+- Add a bearing sensor: the angle to each landmark relative to the robot's heading, with 5° of noise. Multiply its Gaussians into the weight too. How much faster does the heading settle?
+
+</Stretch>
+
+Next chapter: Robot vision, and how a camera turns light into measurements a robot can use.
