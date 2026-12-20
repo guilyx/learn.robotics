@@ -1,0 +1,272 @@
+## From a route to the *wheels*
+
+The planner hands back a route as a list of points: one every few centimetres, from the robot to the goal. The wheels don't take points. A differential-drive robot takes two numbers, a forward speed **v** and a turn rate **ω**, many times a second. (That pair is the twist from [Wheels, not legs](/learn/kinematics/wheeled-robots).)
+
+Turning a route into a stream of (v, ω) is **path following**, or **path tracking**.
+
+The obvious idea is to aim at the next point, like the go-to-goal robot in [Sense, think, act](/learn/sense-think-act/time-steps). It works badly. The next point is a few centimetres away, so the robot swings hard at every small kink. It reacts to where the route is *now*, not to where it's about to bend. And if it overshoots a point, it turns back to it.
+
+<Quiz
+  question="A robot aims straight at the next point of its route, 5 cm away, every loop. It's 20 cm to the side of the route. What happens?"
+  options={["It turns gently back onto the route", "It turns almost sideways to reach a point that's nearly beside it", "It ignores the error until the next corner"]}
+  answer={1}
+  feedback={["It would need to look further ahead for that. A point 5 cm along but 20 cm to the side is almost at right angles to the route.", null, "Aiming at the point reacts to the error at once, too much if anything."]}
+  explain="The point is 5 cm ahead and 20 cm across, so the line to it is about 76° from the route. The robot lurches sideways, crosses the route and does it again on the other side."
+/>
+
+<Analogy title="Driving down a lane">
+When you drive, you don't stare at the road just in front of the bonnet. You look some way ahead and steer smoothly towards that. Look too close and you weave; look too far and you cut the corners. That's the whole of this lesson.
+</Analogy>
+
+---
+
+## Chase a point *ahead*
+
+**Pure pursuit** does what a driver does. Every loop it:
+
+1. finds the point on the path a fixed distance **L** ahead of the robot, the **lookahead point**,
+2. works out the circular arc that leaves the robot in the direction it's facing and passes through that point,
+3. drives along that arc for one loop.
+
+Then the robot has moved, so it picks a new lookahead point, a little further along. The point keeps running ahead, like a carrot on a stick, and the robot never quite catches it.
+
+<PursuitGeometry />
+
+Drag the lookahead point around. Straight ahead, the arc is a straight line. Off to the side, the arc bends towards it. The further to the side, the tighter the turn. Bring the point closer to the robot and the turn gets tighter too.
+
+<KeyIdea>
+Pure pursuit steers along the *arc* to a point a fixed distance ahead on the path.
+</KeyIdea>
+
+---
+
+## The arc in *numbers*
+
+Two numbers describe where the lookahead point is: its distance **L**, and the angle **α** (alpha) between the robot's heading and the line to the point. The arc through it has **curvature** κ (kappa), one over its radius:
+
+$$
+\kappa = \frac{2 \sin\alpha}{L}
+$$
+
+and to drive that arc at forward speed v, the robot turns at
+
+$$
+\omega = v\,\kappa
+$$
+
+In words: the turn is sharper when the point is further off to the side (bigger α) and when it's closer (smaller L). A point dead ahead has α = 0, so κ = 0: drive straight.
+
+<Predict
+  question="The lookahead point is 1 m away, 30° to the robot's left. The robot drives at 0.5 m/s. What turn rate ω does pure pursuit command?"
+  min={0}
+  max={2}
+  step={0.05}
+  unit=" rad/s"
+  answer={0.5}
+  tolerance={0.03}
+  explain="κ = 2 × sin 30° / 1 = 2 × 0.5 / 1 = 1 per metre, a circle of radius 1 m. ω = v × κ = 0.5 × 1 = 0.5 rad/s, positive because it turns left."
+/>
+
+<UnderTheHood title="Where 2 sin α / L comes from">
+Put the robot at the origin of its own frame, facing along x. An arc that leaves it along x is part of a circle whose centre sits on the y axis, at (0, R). The lookahead point, at distance L and angle α, is at $(L\cos\alpha,\; L\sin\alpha)$. It lies on the circle, so its distance from the centre is R:
+
+$$
+(L\cos\alpha)^2 + (L\sin\alpha - R)^2 = R^2
+$$
+
+Expand it: $L^2 - 2RL\sin\alpha = 0$, so $R = \dfrac{L}{2\sin\alpha}$ and $\kappa = 1/R = \dfrac{2\sin\alpha}{L}$.
+
+Written with the point's sideways offset in the robot's frame, $y_r = L\sin\alpha$, it's $\kappa = 2y_r/L^2$: pure pursuit is a proportional controller on the sideways error to a point ahead, with a gain of $2/L^2$. A short lookahead is a high gain.
+</UnderTheHood>
+
+The first job in code is to find the lookahead point. The path is an array of points about 5 cm apart. Start from the point nearest the robot, so you never chase a part of the path you've already passed, and walk forward to the first point at least L away. Near the end there may be none; then use the last point, the goal.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+def make_path(corners, spacing=0.05):
+    """A dense path: points every `spacing` metres along straight lines between corners."""
+    pts = [corners[0]]
+    for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
+        n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / spacing))
+        for k in range(1, n + 1):
+            pts.append((x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n))
+    return np.array(pts)
+
+corners = [(0.5, 0.8), (3.4, 0.8), (3.4, 3.0), (6.0, 3.0), (8.4, 0.9)]
+path = make_path(corners)   # an (N, 2) array of x, y points
+
+def cross_track(x, y, path):
+    """Distance from (x, y) to the nearest point of the path."""
+    return float(np.min(np.hypot(path[:, 0] - x, path[:, 1] - y)))
+
+def drive(path, lookahead, start=(0.5, 0.45, 0.0), v=0.6, dt=0.02, rate=10, lag=0.2, max_time=40):
+    """Drive a differential-drive robot along the path with YOUR pure_pursuit.
+    The controller runs `rate` times a second; the motors take about `lag` seconds
+    to reach a new turn rate. Returns arrays of t, x, y and cross-track error."""
+    x, y, theta = start
+    omega = command = 0.0
+    every = round(1 / (rate * dt))
+    log = []
+    for k in range(int(max_time / dt)):
+        if k % every == 0:
+            command = max(-2.5, min(2.5, pure_pursuit((x, y, theta), path, lookahead, v)))
+        omega += (command - omega) * dt / lag
+        x += v * math.cos(theta) * dt
+        y += v * math.sin(theta) * dt
+        theta += omega * dt
+        log.append((k * dt, x, y, cross_track(x, y, path)))
+        if math.hypot(path[-1, 0] - x, path[-1, 1] - y) < 0.06:
+            break
+    return np.array(log).T
+```
+
+```python exercise title="lookahead_point(x, y, path, L)" hint="d = np.hypot(path[:, 0] - x, path[:, 1] - y); i = int(np.argmin(d)). Then look through d[i:] for the first distance >= L (np.nonzero helps); if there isn't one, return path[-1]."
+def lookahead_point(x, y, path, L):
+    # path is an (N, 2) array. Return the first point, from the one nearest
+    # the robot onwards, that is at least L away. If none is, return the last point.
+    ...
+```
+
+```python tests
+_line = make_path([(0, 0), (5, 0)])
+_p = lookahead_point(1.0, 0.0, _line, 1.0)
+assert abs(_p[0] - 2.0) < 1e-6 and abs(_p[1]) < 1e-6, f"on the path at x = 1 with L = 1 m, the point should be (2, 0), got {tuple(_p)}"
+_p = lookahead_point(1.0, 0.5, _line, 1.0)
+assert abs(_p[0] - 1.9) < 1e-6, f"0.5 m to the side, the first point at least 1 m away is (1.9, 0), got {tuple(_p)}"
+_p = lookahead_point(4.8, 0.0, _line, 1.0)
+assert abs(_p[0] - 5.0) < 1e-6, "near the end, with no point L away, return the last point"
+_loop = make_path([(0, 0), (2, 0), (2, 1), (0, 1)])
+_p = lookahead_point(0.5, 0.9, _loop, 0.5)
+assert _p[1] > 0.95 and _p[0] < 0.5, "start from the point nearest the robot, not from the start of the path"
+```
+
+```python solution
+def lookahead_point(x, y, path, L):
+    d = np.hypot(path[:, 0] - x, path[:, 1] - y)
+    i = int(np.argmin(d))
+    ahead = np.nonzero(d[i:] >= L)[0]
+    if len(ahead) == 0:
+        return path[-1]
+    return path[i + ahead[0]]
+```
+
+---
+
+## Pure pursuit in *code*
+
+Now the controller. Find the lookahead point, work out α and the point's actual distance, and return ω.
+
+```python exercise title="pure_pursuit(pose, path, lookahead, v)" hint="x, y, theta = pose; px, py = lookahead_point(x, y, path, lookahead); alpha = math.atan2(py - y, px - x) - theta; L = math.hypot(px - x, py - y). Return v * 2 * math.sin(alpha) / L (and 0.0 if L is 0)."
+def pure_pursuit(pose, path, lookahead, v):
+    # pose is (x, y, theta). Return the turn rate omega in rad/s.
+    ...
+```
+
+```python tests
+_line = make_path([(0, 0), (5, 0)])
+assert abs(pure_pursuit((1.0, 0.0, 0.0), _line, 1.0, 0.5)) < 1e-9, "on the path and facing along it, drive straight: omega = 0"
+_w = pure_pursuit((1.0, 0.5, 0.0), _line, 1.0, 0.5)
+assert _w < 0, "0.5 m to the left of the path, the robot should turn right (negative omega)"
+assert abs(_w - (-0.4717)) < 1e-3, f"expected about -0.472 rad/s (point (1.9, 0), alpha about -29 degrees), got {_w:.4f}"
+assert abs(pure_pursuit((1.0, -0.5, 0.0), _line, 1.0, 0.5) + _w) < 1e-9, "the same offset on the other side should give the opposite turn"
+assert abs(pure_pursuit((1.0, 0.5, 0.0), _line, 1.0, 1.0) - 2 * _w) < 1e-9, "omega should be proportional to v"
+```
+
+```python solution
+def pure_pursuit(pose, path, lookahead, v):
+    x, y, theta = pose
+    px, py = lookahead_point(x, y, path, lookahead)
+    alpha = math.atan2(py - y, px - x) - theta
+    L = math.hypot(px - x, py - y)
+    if L < 1e-9:
+        return 0.0
+    return v * 2 * math.sin(alpha) / L
+```
+
+Now drive it. `drive` simulates the robot at 0.6 m/s, starting 35 cm to the right of the path. The controller runs 10 times a second and, like real motors, the wheels take about 0.2 s to reach a new turn rate.
+
+```python run autorun title="Follow the path with three lookaheads"
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 7))
+ax1.plot(path[:, 0], path[:, 1], color="C2", linewidth=5, alpha=0.35, label="planned path")
+for L, colour in [(0.3, "C0"), (0.8, "C4"), (1.5, "C5")]:
+    t, x, y, err = drive(path, L)
+    ax1.plot(x, y, color=colour, linewidth=1.6, label=f"L = {L} m")
+    ax2.plot(t, err * 100, color=colour, label=f"L = {L} m: average {err.mean() * 100:.1f} cm")
+ax1.set_aspect("equal")
+ax1.legend(loc="lower right", fontsize=9)
+ax1.set_title("Pure pursuit on a path with corners")
+ax2.set_xlabel("time (s)")
+ax2.set_ylabel("cross-track error (cm)")
+ax2.legend(fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+---
+
+## How far *ahead*?
+
+Pure pursuit has one main setting, the lookahead distance L. How far the robot is from the path at any moment is its **cross-track error**, the error a path follower tries to keep small.
+
+<PurePursuitFollow initialL={0.8} />
+
+Slide L down to 0.2 m. The robot snaps back to the path, overshoots, and wiggles from side to side all the way along: its average error is 7.2 cm. A short lookahead is a strong correction, and the 0.2 s motor lag makes it overshoot. Slide L up to 1.6 m. The ride is smooth, but the robot cuts every corner, by 35 cm at the first one and 50 cm at the second. Its average error is 14.9 cm. Somewhere around 0.3 to 0.4 m the average error is lowest, under 3 cm, for this robot at this speed.
+
+<Quiz
+  question="A robot following a corridor with pure pursuit clips the inside of every corner. What should you change?"
+  options={["Make the lookahead distance shorter", "Make the lookahead distance longer", "Drive faster"]}
+  answer={0}
+  feedback={[null, "A longer lookahead starts turning even earlier and cuts the corners more.", "Faster makes the motor lag matter more. It won't stop it cutting corners."]}
+  explain="The robot starts turning as soon as the lookahead point goes round the corner, a distance L before the robot gets there. A shorter L turns later and tighter, closer to the real corner. Too short and it starts to wiggle."
+/>
+
+<UnderTheHood title="Why short lookaheads wiggle">
+In the ideal maths, with a perfect robot and an instant controller, pure pursuit with a short L converges quickly and never oscillates. Real robots aren't instant. The controller runs at a fixed rate and the motors take time to change speed, so the robot keeps turning a little after it should have stopped. A short L is a high gain on the sideways error ($2/L^2$, from the last step), and high gain plus delay is the recipe for overshoot you met in [Feedback control](/learn/feedback-control). That's why the right L depends on the robot's speed and its delays, and why many systems set it from the speed: $L = v \times t_{\text{lookahead}}$, often a second or so ahead.
+</UnderTheHood>
+
+---
+
+## Real path *followers*
+
+Pure pursuit is simple and robust, so it's everywhere. Real versions add a few rules:
+
+- **Slow down for bends.** A tight curve at full speed needs a fast turn the motors may not manage. Lower v where the path curves, and the error at corners shrinks.
+- **Scale the lookahead with speed.** Further ahead when fast, closer when slow.
+- **Slow down near obstacles and at the goal**, and stop when the goal is reached.
+- **Turn on the spot first** if the path starts behind the robot. A differential-drive robot can; a car can't.
+
+<DeepDive title="Other ways to follow a path">
+Pure pursuit comes from Carnegie Mellon's early outdoor robots in the 1980s; R. Craig Coulter's 1992 report "Implementation of the Pure Pursuit Path Tracking Algorithm" is the classic description.
+
+The **Stanley** controller, used by Stanford's car that won the 2005 DARPA Grand Challenge, steers using two errors at the front axle: the heading error and the cross-track error, $\delta = \psi_e + \arctan(k\,e/v)$. It doesn't cut corners the way pure pursuit does, but it's designed for car-like robots that steer their front wheels.
+
+**Model predictive control** (MPC) simulates the robot over the next second or two for many candidate commands and picks the sequence that tracks the path best while respecting speed and acceleration limits. It costs more computing but handles constraints directly. You'll see the same "try many futures" idea in the next lesson.
+
+In ROS 2, Nav2's **Regulated Pure Pursuit** controller adds exactly the rules above: it lowers the speed on tight curves and near obstacles, can scale the lookahead with speed, and rotates in place to face the path (Macenski et al., "Regulated pure pursuit for robot path tracking", Autonomous Robots, 2023).
+</DeepDive>
+
+<Quiz
+  question="Why does a path follower slow down on tight curves?"
+  options={["To save battery", "So the turn rate it needs, ω = v × κ, stays within what the motors can do quickly", "Because pure pursuit only works at low speed"]}
+  answer={1}
+  feedback={["It may save a little, but that's not the reason.", null, "Pure pursuit works at any speed. The motors are the limit."]}
+  explain="For a given curvature κ, the turn rate grows with speed. Slowing down keeps ω small enough that the robot can actually follow the bend instead of swinging wide."
+/>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A planned route is a list of points. **Path following** turns it into speed and turn-rate commands.
+- **Pure pursuit** picks a **lookahead point** a distance L ahead on the path and drives the arc through it: $\kappa = 2\sin\alpha / L$, $\omega = v\kappa$.
+- Short L: tight but wiggly. Long L: smooth but cuts corners. The best L depends on speed and delays.
+- **Cross-track error** measures how far the robot is from the path.
+
+</Recap>
+
+Next: the path assumes the map is right. What happens when someone walks in front of the robot?

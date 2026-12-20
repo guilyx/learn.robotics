@@ -1,0 +1,307 @@
+## The map is *wrong*
+
+The global planner from the last two lessons plans on the map. But the map was made yesterday. Today a person is walking down the aisle, a pallet has been left by the dock, and a door that was open is shut.
+
+You could re-run A* over the whole map every time anything changes. That's slow on a big map, and it still ignores something important: the route is a line on a grid, and it doesn't know the robot can't stop or turn instantly.
+
+So robots split the job in two. A **global planner** finds the whole route, now and then. A **local planner** looks only at a small window around the robot, a few metres across, and plans the next second or two of motion, many times a second, using the live sensor data. It follows the global route where it can and steers round whatever is in the way. Because it's choosing actual speed commands, it's also called the **controller**.
+
+<Analogy title="Walking through a busy station">
+You know your route to the platform: down the stairs, left, past the café. That's your global plan, and you rarely change it. But every second you adjust your next few steps to slip between people coming the other way. That's your local planner. It doesn't care where the platform is, only which gap in the crowd is open right now and still roughly heads the right way.
+</Analogy>
+
+<Quiz
+  question="What does a local planner do that the global planner doesn't?"
+  options={["It finds the shortest route across the whole map", "It plans the next couple of seconds of motion, quickly, using live sensor data and the robot's speed limits", "It builds the map"]}
+  answer={1}
+  feedback={["That's the global planner's job.", null, "Mapping (SLAM) builds the map. Both planners use it."]}
+  explain="The local planner works in a small window at a high rate, picks speed commands the robot can actually achieve, and reacts to obstacles the map doesn't know about."
+/>
+
+---
+
+## Try many *futures*
+
+One of the most widely used local planners is the **dynamic window approach**, or **DWA**. Every loop it:
+
+1. lists many pairs of forward speed and turn rate, (v, ω), that the robot could switch to right now,
+2. simulates each pair for a couple of seconds: constant (v, ω) traces a circular arc,
+3. throws away every arc that hits something,
+4. scores the rest and drives the best one for one loop.
+
+Then it does it all again with fresh sensor data. Here the robot tries 55 arcs every 0.25 s, each simulated 2 s ahead.
+
+<LocalPlanner />
+
+Drag an obstacle right in front of the robot and watch the arcs that would hit it turn crimson. The chosen arc, the thick orange one, swings to whichever side scores better. Then press Drive.
+
+The plot under the corridor shows the same 55 candidates as dots in **velocity space**: turn rate across, speed up. Every arc in the corridor is one dot there.
+
+<KeyIdea>
+A local planner tries many short *futures*, drops the ones that crash, and picks the best.
+</KeyIdea>
+
+---
+
+## Only what you can *reach*
+
+Why are the dots bunched in a small box, not spread over every speed the robot has? Because the robot has mass. It can't go from 0.2 m/s to full speed in one loop, or from turning left to turning right.
+
+If the robot can accelerate by $a$ and decides every $\Delta t$ seconds, then from its current speed $v_0$ it can only reach speeds between $v_0 - a\,\Delta t$ and $v_0 + a\,\Delta t$ before the next decision. The same goes for the turn rate. That box of reachable (v, ω) pairs is the **dynamic window**, the orange dashed rectangle in the plot, and it's what gives DWA its name.
+
+<Predict
+  question="The robot is driving at 0.4 m/s. It can speed up by at most 1 m/s², and it decides every 0.25 s. What's the fastest speed it can choose this time?"
+  min={0}
+  max={1}
+  step={0.05}
+  unit=" m/s"
+  answer={0.65}
+  tolerance={0.03}
+  explain="In 0.25 s it can gain at most 1 × 0.25 = 0.25 m/s, so 0.4 + 0.25 = 0.65 m/s. That's the top of the window in the visual, and the arc it picks at the start."
+/>
+
+<UnderTheHood title="The window, and stopping in time">
+With speed limits $[0, v_{max}]$ and $[-\omega_{max}, \omega_{max}]$ and acceleration limits $a_v$, $a_\omega$, the window for the next period $\Delta t$ is
+
+$$
+v \in [\max(0,\, v_0 - a_v\Delta t),\; \min(v_{max},\, v_0 + a_v\Delta t)], \quad
+\omega \in [\max(-\omega_{max},\, \omega_0 - a_\omega\Delta t),\; \min(\omega_{max},\, \omega_0 + a_\omega\Delta t)]
+$$
+
+Here $a_v = 1$ m/s², $a_\omega = 4$ rad/s² and $\Delta t = 0.25$ s, so the window is 0.5 m/s tall and 2 rad/s wide, sampled with 5 speeds × 11 turn rates.
+
+The original DWA also keeps only **admissible** speeds: ones from which the robot can still brake to a stop before the nearest obstacle on its arc, $v \le \sqrt{2\,d\,a_{brake}}$ for an obstacle $d$ metres along it. Simulating each arc for longer than it takes to stop, as here, does much the same job.
+</UnderTheHood>
+
+---
+
+## Score every *arc*
+
+Every arc that doesn't crash gets a score made of three parts, each between 0 and 1:
+
+- **Progress**: how much closer the arc gets to the goal, as a fraction of the most any arc could manage in 2 s.
+- **Clearance**: the smallest gap between the robot's edge and an obstacle anywhere along the arc. Gaps of 0.5 m or more all score 1.
+- **Speed**: the arc's speed as a fraction of top speed. Faster is better, all else equal.
+
+$$
+\text{score} = w_p \cdot \text{progress} + w_c \cdot \text{clearance} + w_s \cdot \text{speed}
+$$
+
+The weights $w$ set what the robot cares about. Each loop, the arc with the highest score wins.
+
+The setup below has the corridor from the visual: three round obstacles, the robot at the left and the goal at the right. `rollout(pose, v, omega)` simulates one arc and returns its poses; `clearance(traj)` gives its smallest gap, negative if it hits something.
+
+```python setup
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+V_MAX, W_MAX = 0.8, 1.6        # speed limits: m/s, rad/s
+A_V, A_W = 1.0, 4.0            # acceleration limits: m/s², rad/s²
+PERIOD = 0.25                  # s between decisions
+HORIZON, DT = 2.0, 0.1         # each arc is simulated 2 s ahead in 0.1 s steps
+ROBOT_R = 0.22                 # m
+CLEAR_CAP = 0.5                # m: more clearance than this scores no better
+CORRIDOR = (8.0, 3.6)          # the corridor is 8 m long and 3.6 m wide
+
+start = (0.7, 1.8, 0.0)
+goal = (7.0, 1.8)
+obstacles = [(2.6, 1.9, 0.3), (4.2, 1.0, 0.3), (5.3, 2.4, 0.3)]   # (x, y, radius)
+
+def gap(x, y):
+    """Distance from a point to the nearest obstacle surface or corridor wall."""
+    d = min(math.hypot(x - ox, y - oy) - r for ox, oy, r in obstacles)
+    return min(d, y, CORRIDOR[1] - y, x, CORRIDOR[0] - x)
+
+def rollout(pose, v, omega):
+    """Simulate (v, omega) for HORIZON seconds. Returns a list of (x, y, theta).
+    If the arc reaches the goal, it stops there: the robot would stop too."""
+    x, y, theta = pose
+    traj = [(x, y, theta)]
+    for _ in range(round(HORIZON / DT)):
+        x += v * math.cos(theta) * DT
+        y += v * math.sin(theta) * DT
+        theta += omega * DT
+        traj.append((x, y, theta))
+        if math.hypot(goal[0] - x, goal[1] - y) < 0.25:
+            break
+    return traj
+
+def clearance(traj):
+    """Smallest gap between the robot's edge and anything, along the arc (m)."""
+    return min(gap(x, y) for x, y, _ in traj) - ROBOT_R
+
+def show(trails=(), title=""):
+    """Draw the corridor, the obstacles and some robot trails [((xs, ys), label, colour)]."""
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for ox, oy, r in obstacles:
+        ax.add_patch(plt.Circle((ox, oy), r, color=cycle[1], alpha=0.35))
+    for (xs, ys), label, colour in trails:
+        ax.plot(xs, ys, color=colour, linewidth=2, label=label)
+    ax.plot(start[0], start[1], "o", color=plt.rcParams["text.color"], markersize=8)
+    ax.plot(goal[0], goal[1], "*", color=cycle[0], markersize=14)
+    ax.set_xlim(0, CORRIDOR[0])
+    ax.set_ylim(0, CORRIDOR[1])
+    ax.set_aspect("equal")
+    if trails:
+        ax.legend(loc="upper left", fontsize=9)
+    ax.set_title(title)
+    return ax
+```
+
+```python exercise title="score(traj, v, weights)" hint="clear = clearance(traj); return None if clear <= 0. progress = (distance from traj[0] to goal - smallest distance from any point of traj to goal) / (V_MAX * HORIZON). Then w_p * progress + w_c * min(clear, CLEAR_CAP) / CLEAR_CAP + w_s * v / V_MAX."
+def score(traj, v, weights):
+    # weights is (w_progress, w_clearance, w_speed).
+    # Return None if the arc hits something, otherwise its score.
+    ...
+```
+
+```python tests
+_straight = rollout((1.6, 1.8, 0.0), 0.65, 0.0)
+assert score(_straight, 0.65, (1, 1, 1)) is None, "from x = 1.6 m, straight ahead at 0.65 m/s runs into the first obstacle: return None"
+_t = rollout(start, 0.65, -0.6)
+_s = score(_t, 0.65, (1, 1, 1))
+assert _s is not None, "curving right at 0.65 m/s misses everything, so it should get a score"
+assert abs(score(_t, 0.65, (0, 0, 1)) - 0.65 / 0.8) < 1e-9, "with only the speed weight, the score is v / V_MAX"
+assert abs(score(_t, 0.65, (0, 1, 0)) - 0.96) < 0.01, "with only the clearance weight: its 0.48 m gap, divided by CLEAR_CAP (0.5 m), is about 0.96"
+_p = score(_t, 0.65, (1, 0, 0))
+assert 0.5 < _p < 0.7, f"with only the progress weight, this arc gets about 0.6 of the most possible, got {_p:.3f}"
+assert abs(_s - (_p + 0.96 + 0.8125)) < 0.01, "the full score is the weighted sum of the three parts"
+```
+
+```python solution
+def score(traj, v, weights):
+    clear = clearance(traj)
+    if clear <= 0:
+        return None
+    x0, y0, _ = traj[0]
+    before = math.hypot(goal[0] - x0, goal[1] - y0)
+    closest = min(math.hypot(goal[0] - x, goal[1] - y) for x, y, _ in traj)
+    progress = (before - closest) / (V_MAX * HORIZON)
+    w_progress, w_clear, w_speed = weights
+    return w_progress * progress + w_clear * min(clear, CLEAR_CAP) / CLEAR_CAP + w_speed * v / V_MAX
+```
+
+---
+
+## Pick the *best*
+
+Now one whole DWA decision. Work out the dynamic window from the current speeds, try 5 speeds and 11 turn rates spread evenly across it (`np.linspace` does the spreading), score each arc, and return the best (v, ω). If every arc crashes, return `None`: the robot should brake.
+
+```python exercise title="best_arc(pose, v0, omega0, weights)" hint="vs = np.linspace(max(0.0, v0 - A_V * PERIOD), min(V_MAX, v0 + A_V * PERIOD), 5); ws likewise with W_MAX, A_W and 11 values. Loop over both, s = score(rollout(pose, v, w), v, weights), keep the (v, w) with the highest s that isn't None."
+def best_arc(pose, v0, omega0, weights):
+    # return the best (v, omega) in the dynamic window, or None if all crash
+    ...
+```
+
+```python tests
+_b = best_arc(start, 0.4, 0.0, (1, 1, 1))
+assert _b is not None, "at the start some arcs are safe, so return one"
+assert abs(_b[0] - 0.65) < 1e-6, f"from 0.4 m/s the fastest reachable speed is 0.65 m/s, and the best arc uses it; got v = {_b[0]:.3f}"
+assert abs(_b[1] - (-0.6)) < 1e-6, f"the best arc curves right at -0.6 rad/s, got {_b[1]:.3f}"
+_b = best_arc(start, 0.4, 0.0, (0, 0, 1))
+assert abs(_b[0] - 0.65) < 1e-6, "if only speed matters, pick the fastest safe speed"
+assert best_arc((2.15, 1.9, 0.0), 0.6, 0.0, (1, 1, 1)) is None, "touching distance from an obstacle, driving at it, nothing is safe: return None"
+```
+
+```python solution
+def best_arc(pose, v0, omega0, weights):
+    vs = np.linspace(max(0.0, v0 - A_V * PERIOD), min(V_MAX, v0 + A_V * PERIOD), 5)
+    ws = np.linspace(max(-W_MAX, omega0 - A_W * PERIOD), min(W_MAX, omega0 + A_W * PERIOD), 11)
+    best, best_score = None, -math.inf
+    for v in vs:
+        for w in ws:
+            s = score(rollout(pose, v, w), v, weights)
+            if s is not None and s > best_score:
+                best, best_score = (float(v), float(w)), s
+    return best
+```
+
+Now drive the corridor: decide every 0.25 s, drive that arc for 0.25 s, repeat. Three robots with different weights.
+
+```python run autorun title="DWA across the corridor"
+def navigate(weights, max_time=30):
+    x, y, theta = start
+    v, omega, t = 0.4, 0.0, 0.0
+    xs, ys, closest = [x], [y], math.inf
+    while t < max_time and math.hypot(goal[0] - x, goal[1] - y) >= 0.25:
+        choice = best_arc((x, y, theta), v, omega, weights)
+        if choice is None:
+            v, omega = max(0.0, v - A_V * PERIOD), 0.0   # nothing is safe: brake
+        else:
+            v, omega = choice
+        for _ in range(5):                               # drive it for 0.25 s
+            x += v * math.cos(theta) * 0.05
+            y += v * math.sin(theta) * 0.05
+            theta += omega * 0.05
+            xs.append(x)
+            ys.append(y)
+            closest = min(closest, gap(x, y) - ROBOT_R)
+        t += PERIOD
+    return (xs, ys), t, closest
+
+trails = []
+for weights, colour in [((1, 1, 1), "C2"), ((1, 0, 1), "C4"), ((1, 3, 1), "C5")]:
+    trail, t, closest = navigate(weights)
+    print(f"weights {weights}: {t:.2f} s, closest pass {closest * 100:.0f} cm")
+    trails.append((trail, f"weights {weights}", colour))
+show(trails, "Three weightings of the same planner")
+plt.show()
+```
+
+---
+
+## Weights and *traps*
+
+The weights change the robot's character. Try them in the corridor:
+
+<LocalPlanner />
+
+- **Clearance 0**: the robot shaves past the obstacles with almost no gap. Fast, and one bad measurement from a collision.
+- **Clearance 3**: it gives them a wide berth, about 25 cm at the closest, and takes a little longer.
+- **Progress 0**: nothing pulls it towards the goal. It wanders.
+
+Now press **Build a wall**. The three obstacles line up across the corridor, leaving a 0.6 m gap by each wall: room enough for this 0.44 m robot. Press Drive. The robot sets off, then dithers and gets stuck. To reach a gap it would first have to swing out towards a wall, and that move doesn't bring it closer to the goal in the next 2 s, so it never scores well. This is a **local minimum**: no move looks better than staying put, even though a way round exists.
+
+That's why a real local planner doesn't aim straight at the goal. It scores progress along the **global path**, which already goes round the wall. The global planner sees the big picture, the local planner handles the details, and each covers the other's weakness.
+
+<Quiz
+  question="A DWA robot keeps stopping in front of a U-shaped shelf, although there's a way round. What's the best fix?"
+  options={["Increase the clearance weight", "Score progress along the global planner's path instead of straight towards the goal", "Sample more turn rates"]}
+  answer={1}
+  feedback={["More clearance makes it even more reluctant to go near the shelf. It doesn't show it the way out.", null, "More samples give finer arcs, but every short arc still looks bad if the only way out starts by moving away from the goal."]}
+  explain="The local planner only sees a couple of seconds ahead. Following the global path, which was planned on the whole map, gives it a target that already leads round the trap."
+/>
+
+<UnderTheHood title="DWA in ROS 2 Nav2">
+Nav2's DWA-style controller is called **DWB**. It samples velocities in a dynamic window just like this, and scores each trajectory with a list of plugins called **critics**. `BaseObstacle` or `ObstacleFootprint` reject or penalise trajectories that hit lethal cells in the local costmap. `PathAlign` and `PathDist` reward staying on the global path, `GoalAlign` and `GoalDist` reward heading towards a point further along it, `PreferForward` discourages reversing, and `Oscillation` stops it flipping between left and right. Each critic has a scale, like the weights here. Unlike this lesson's version, DWB's critics are costs, so lower is better.
+
+Nav2 also ships other controllers: Regulated Pure Pursuit from the last lesson, and MPPI (below). You choose one in the robot's configuration.
+</UnderTheHood>
+
+<DeepDive title="Other local planners">
+- **Potential fields** (Khatib, 1986): the goal pulls, obstacles push, and the robot follows the total force. Elegant and fast, but it has exactly the local-minimum problem you just saw, and it oscillates in narrow corridors.
+- **Vector field histogram**, VFH (Borenstein and Koren, 1991): build a polar histogram of obstacle density around the robot from recent sensor data, find the openings (valleys) wide enough for the robot, and steer into the one closest to the goal direction.
+- **Timed elastic band**, TEB (Rösmann et al., 2012): treat the next stretch of path as a band of poses with timestamps and optimise it to be short, fast, smooth and clear of obstacles, within the robot's limits.
+- **MPPI**, model predictive path integral control (Williams et al., 2017): sample thousands of noisy control *sequences*, not single constant arcs, simulate them all, and average them weighted by how good they were. It's DWA's idea taken much further, and it runs well on modern processors. Nav2's MPPI controller is a popular choice.
+- **Velocity obstacles** (Fiorini and Shiller, 1998): for moving obstacles like people, mark the velocities that would lead to a collision *given how the obstacle is moving*, and choose a velocity outside them. DWA treats everything as standing still.
+
+The original DWA paper is Fox, Burgard and Thrun, "The dynamic window approach to collision avoidance" (IEEE Robotics & Automation Magazine, 1997). It scored heading (how directly the robot faces the goal), clearance and velocity. Progress terms like the one here came later and behave better near the goal.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- The **global planner** plans the whole route on the map; the **local planner** plans the next second or two, many times a second, from live sensor data.
+- **DWA** samples (v, ω) pairs, simulates each as a short arc, drops the ones that collide, scores the rest and drives the best one for one loop.
+- The **dynamic window** holds only the speeds the robot can reach before the next decision, given its acceleration limits.
+- The score balances **progress**, **clearance** and **speed**. The weights decide the robot's character.
+- Local planners fall into **local minima**, so they follow the global path rather than heading straight for the goal.
+
+</Recap>
+
+Next: put the map, localization, both planners and some backup plans together into one navigation stack.

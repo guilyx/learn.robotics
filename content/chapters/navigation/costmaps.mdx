@@ -1,0 +1,340 @@
+## A map isn't a *plan*
+
+By now a robot can build a map of a room (an occupancy grid, from [Mapping](/learn/mapping/occupancy-grids)) and search it for a route (A*, from [Path planning](/learn/path-planning/a-star)). Put the two together and you might think navigation is done.
+
+Here's what happens if you do exactly that. A* finds the shortest route through free cells, from the robot to the blue target on the other side of a row of shelves.
+
+<CostmapExplorer initialMode="raw" initialRadius={0.25} />
+
+Every cell on that route is free. The robot still can't drive it. A* treated the robot as a dot, so the route hugs the shelves, and the robot's body, 0.5 m across, scrapes along them. Slide the radius down to 0.1 m: even a tiny robot touches.
+
+<Quiz
+  question="Why does A* on the raw occupancy grid give a route the robot can't drive?"
+  options={["A* doesn't find the shortest route", "The grid is too coarse", "Each cell only says whether that spot is free, not whether the whole robot fits there"]}
+  answer={2}
+  feedback={["It does find the shortest route. That's exactly why it hugs every corner.", "A finer grid would hug the shelves even more tightly. The problem is the size of the robot, not of the cells.", null]}
+  explain="A cell is free if no obstacle is in it. The robot's centre can be in a free cell while its edge is inside a shelf. The planner needs to know about the robot's size."
+/>
+
+---
+
+## Shrink the robot, grow the *world*
+
+Checking a whole robot body against every obstacle is fiddly. For a round robot there's a neat trick.
+
+A disc of radius r touches an obstacle exactly when its **centre** comes within r of it. So instead of moving a disc among obstacles, you can move a single point among obstacles that have each been **grown** by r. The two pictures always agree.
+
+<ShrinkTheRobot />
+
+Drag the robot towards a shelf in both views. In the second view the robot is a point, and it touches the grown shelf at the same moment the disc touches the real one. Make the robot bigger and watch the gaps between grown obstacles close.
+
+The set of places the robot's centre can be is called its **configuration space**, or **C-space**. Planning for a round robot is planning for a point in C-space.
+
+<KeyIdea>
+Grow every obstacle by the robot's radius, and the robot becomes a *point*.
+</KeyIdea>
+
+<Analogy title="Pushing a trolley through a door">
+When you push a wide trolley through a doorway you don't think about its corners. You aim its middle at the middle of the door and know you need half its width clear on each side. Your brain has already grown the door frame by half a trolley.
+</Analogy>
+
+<DeepDive title="Configuration space beyond discs">
+The idea is due to Tomás Lozano-Pérez ("Spatial planning: a configuration space approach", 1983). Growing an obstacle by a shape is a **Minkowski sum**: slide the robot's shape around the obstacle's edge and take everything it covers. For a disc it's the same whatever way the robot faces, which is why round robots are so popular: their C-space is flat, only (x, y).
+
+A rectangular robot is different. Whether it fits through a gap depends on its heading, so its C-space has three dimensions, (x, y, θ), and each obstacle becomes a twisted 3D shape. Real planners either check the robot's outline (its **footprint**) directly against the map, or plan with a circle round the robot and check the footprint afterwards. For a robot arm, the C-space is the space of joint angles, which you'll meet in [Manipulators](/learn/manipulators).
+</DeepDive>
+
+---
+
+## Growing obstacles on a *grid*
+
+On a grid, growing obstacles is a calculation you can do once for the whole map. For every cell, measure how far it is from the nearest occupied cell. That grid of distances is called a **distance map**. Every cell closer than r is off-limits for the robot's centre.
+
+Here's a small warehouse, 6.8 m by 3.6 m, in 20 cm cells. `grid` is `True` where a cell is occupied.
+
+```python setup
+import math
+import heapq
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+CELL = 0.2   # metres per cell
+
+rows = [
+    "##################################",
+    "#.....................###........#",
+    "#................................#",
+    "#................................#",
+    "#................................#",
+    "#................................#",
+    "#................................#",
+    "##############....##########.....#",
+    "##############....##########.....#",
+    "##############....##########.....#",
+    "#................................#",
+    "#................................#",
+    "#................................#",
+    "#................................#",
+    "#................................#",
+    "#....................###.........#",
+    "#....................###.........#",
+    "##################################",
+]
+grid = np.array([[ch == "#" for ch in row] for row in rows])   # True where occupied
+start, goal = (13, 5), (4, 5)   # (row, col): row 0 is the top of the map
+
+LETHAL, INSCRIBED = 254, 253
+MOVES = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+
+def astar(cost, start, goal, weight=3.0):
+    """A* on a costmap. Cells costing 253 or more are walls; each move costs
+    its length x (1 + weight x cost / 252). Returns a list of (row, col) or None."""
+    blocked = cost >= INSCRIBED
+    if blocked[start] or blocked[goal]:
+        return None
+    n_rows, n_cols = cost.shape
+    def h(a):
+        dr, dc = abs(a[0] - goal[0]), abs(a[1] - goal[1])
+        return max(dr, dc) + (math.sqrt(2) - 1) * min(dr, dc)
+    best = {start: 0.0}
+    parent = {start: None}
+    frontier = [(h(start), start)]
+    done = set()
+    while frontier:
+        _, cell = heapq.heappop(frontier)
+        if cell in done:
+            continue
+        done.add(cell)
+        if cell == goal:
+            path = [cell]
+            while parent[path[-1]] is not None:
+                path.append(parent[path[-1]])
+            return path[::-1]
+        r, c = cell
+        for dr, dc in MOVES:
+            nr, nc = r + dr, c + dc
+            if not (0 <= nr < n_rows and 0 <= nc < n_cols) or blocked[nr, nc]:
+                continue
+            if dr and dc and (blocked[r, nc] or blocked[nr, c]):
+                continue
+            step = math.hypot(dr, dc) * (1 + weight * cost[nr, nc] / 252)
+            new = best[cell] + step
+            if new < best.get((nr, nc), math.inf):
+                best[(nr, nc)] = new
+                parent[(nr, nc)] = cell
+                heapq.heappush(frontier, (new + h((nr, nc)), (nr, nc)))
+    return None
+
+def path_length(path):
+    return sum(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(path, path[1:])) * CELL
+
+def _tint(colour, amount):
+    bg = np.array(to_rgb(plt.rcParams["axes.facecolor"]))
+    return amount * np.array(to_rgb(colour)) + (1 - amount) * bg
+
+def show(grid, cost=None, path=None, title="", ax=None):
+    """Draw the map: obstacles grey, cost shaded crimson, the path orange."""
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(8, 4.4))
+    img = np.zeros(grid.shape + (3,))
+    img[:] = _tint(cycle[1], 0.0)
+    if cost is not None:
+        for r, c in zip(*np.nonzero(cost)):
+            img[r, c] = _tint(cycle[1], 0.45 if cost[r, c] >= INSCRIBED else 0.06 + 0.3 * cost[r, c] / 252)
+    img[grid] = _tint(plt.rcParams["text.color"], 0.55)
+    ax.imshow(img, interpolation="nearest")
+    ax.grid(False)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    if path:
+        ax.plot([c for r, c in path], [r for r, c in path], color=cycle[2], linewidth=2.5)
+    ax.plot(start[1], start[0], "o", color=plt.rcParams["text.color"], markersize=9)
+    ax.plot(goal[1], goal[0], "*", color=cycle[0], markersize=14)
+    ax.set_title(title)
+```
+
+With numpy you can measure every cell against every obstacle in one go. `np.nonzero(grid)` gives the rows and columns of the occupied cells, and `np.indices(grid.shape)` gives the row and column of every cell.
+
+```python exercise title="distance_map(grid)" hint="occ_r, occ_c = np.nonzero(grid); rr, cc = np.indices(grid.shape); d = np.hypot(rr[..., None] - occ_r, cc[..., None] - occ_c); return d.min(axis=2) * CELL"
+def distance_map(grid):
+    # for every cell: distance in metres from its centre to the centre
+    # of the nearest occupied cell (0 for occupied cells)
+    ...
+```
+
+```python tests
+_g = np.zeros((3, 3), dtype=bool)
+_g[1, 1] = True
+_d = distance_map(_g)
+assert _d.shape == (3, 3), "return one distance per cell, the same shape as the grid"
+assert abs(_d[1, 1]) < 1e-9, "an occupied cell is 0 m from an obstacle"
+assert abs(_d[0, 1] - CELL) < 1e-9, "the cell above an obstacle is one cell (0.2 m) away"
+assert abs(_d[0, 0] - CELL * math.sqrt(2)) < 1e-9, "a diagonal neighbour is sqrt(2) cells away"
+dist = distance_map(grid)
+assert abs(dist[start] - 0.8) < 1e-9, f"the start is 4 cells (0.8 m) from the nearest obstacle, got {dist[start]:.2f} m"
+```
+
+```python solution
+def distance_map(grid):
+    occ_r, occ_c = np.nonzero(grid)
+    rr, cc = np.indices(grid.shape)
+    d = np.hypot(rr[..., None] - occ_r, cc[..., None] - occ_c)
+    return d.min(axis=2) * CELL
+```
+
+<UnderTheHood title="Faster distance maps">
+Your version compares every cell with every obstacle cell: 612 cells times 178 obstacle cells, about 109,000 distances. Fine here, slow for a 2000 × 2000 warehouse map. Real systems spread distances outwards from the obstacles instead, visiting each cell about once, much like the breadth-first search in [Path planning](/learn/path-planning/maps-as-graphs). An exact Euclidean distance transform also runs in time proportional to the number of cells (Felzenszwalb and Huttenlocher, 2012).
+
+Measuring between cell centres is a simplification: the real gap to an obstacle's edge can be up to half a cell less. That's one reason real costmaps use small cells, often 5 cm.
+</UnderTheHood>
+
+---
+
+## Keep your *distance*
+
+Growing obstacles by exactly r stops collisions in a perfect world. But a route that passes 1 mm from a shelf only works if the robot knows where it is to the millimetre and drives perfectly. Neither is true. So planners add a soft margin: cells near obstacles are allowed but expensive, and the price fades with distance. That's called **inflation**, and the result is a **costmap**: a grid where every cell has a cost from 0 to 254.
+
+Robots that use ROS 2 sort the cells into four kinds:
+
+- **Lethal** (254): an obstacle is in this cell.
+- **Inscribed** (253): the robot's centre here means its body touches an obstacle. Off-limits.
+- **Inflated** (1 to 252): near an obstacle. Allowed, at a price.
+- **Free** (0): far from everything.
+
+<InflationProfile />
+
+Drag the robot towards the wall. Its edge touches the wall exactly when the cost reaches 253.
+
+In the inflated band, the cost falls off exponentially with distance d beyond the robot's radius r:
+
+$$
+\text{cost} = 252 \times e^{-k\,(d - r)}
+$$
+
+In words: right at the inscribed edge it's 252, and every extra centimetre of clearance shrinks it by the same fraction. The **cost scaling factor** k sets how fast it fades.
+
+<Quiz
+  question="The robot's radius is 0.25 m. A cell's centre is 0.2 m from the nearest obstacle. What kind of cell is it?"
+  options={["Lethal", "Inscribed", "Inflated", "Free"]}
+  answer={1}
+  feedback={["Lethal means the obstacle itself is in the cell. This cell is 0.2 m away from it.", null, "Inflated cells are further than the radius from an obstacle. 0.2 m is less than 0.25 m.", "It's well within the robot's radius of an obstacle."]}
+  explain="0.2 m is less than the 0.25 m radius, so a robot centred here would overlap the obstacle. Inscribed: the planner must never put the centre here."
+/>
+
+```python exercise title="inflate(dist, robot_radius, margin, k=4.0)" hint="Start with cost = np.round(252 * np.exp(-k * (dist - robot_radius))). Then use np.where three times: 0 where dist > robot_radius + margin (and at least 1 elsewhere), INSCRIBED where dist <= robot_radius, LETHAL where dist == 0."
+def inflate(dist, robot_radius, margin, k=4.0):
+    # turn a distance map into a costmap of whole numbers:
+    # 254 on obstacles, 253 within robot_radius,
+    # round(252 * exp(-k * (dist - robot_radius))) (at least 1) out to robot_radius + margin,
+    # 0 beyond that
+    ...
+```
+
+```python tests
+_d = np.array([0.0, 0.1, 0.25, 0.3, 0.5, 0.65, 0.7, 1.0])
+_c = inflate(_d, 0.25, 0.4)
+assert _c[0] == 254, "an occupied cell (distance 0) is lethal: 254"
+assert _c[1] == 253 and _c[2] == 253, "cells within the radius (0.1 m and 0.25 m here) are inscribed: 253"
+assert _c[3] == round(252 * math.exp(-4 * 0.05)), f"at 0.3 m the cost should be round(252 * exp(-4 * 0.05)) = 206, got {_c[3]}"
+assert _c[5] == round(252 * math.exp(-4 * 0.4)), "at exactly radius + margin (0.65 m) the cell is still inflated"
+assert _c[6] == 0 and _c[7] == 0, "beyond radius + margin the cost is 0"
+assert np.all(inflate(_d, 0.25, 0.4, k=40)[3:6] >= 1), "inflated cells cost at least 1, even when the exponential rounds to 0"
+```
+
+```python solution
+def inflate(dist, robot_radius, margin, k=4.0):
+    cost = np.round(252 * np.exp(-k * (dist - robot_radius)))
+    cost = np.where(dist > robot_radius + margin, 0, np.maximum(cost, 1))
+    cost = np.where(dist <= robot_radius, INSCRIBED, cost)
+    cost = np.where(dist == 0, LETHAL, cost)
+    return cost.astype(int)
+```
+
+---
+
+## Plan on the *costmap*
+
+Now give A* the costmap instead of the raw grid. It may not enter inscribed or lethal cells, and every other move costs its length times (1 + 3 × cost / 252), so it pays up to four times as much per metre to drive close to a shelf.
+
+<CostmapExplorer initialMode="costmap" initialRadius={0.25} initialMargin={0.4} />
+
+Set the radius to 0.1 m and the margin to 0: the route squeezes through the gap 5 cm from the shelves. Raise the margin to 0.4 m and it moves to the middle of the gap, 25 cm from each side. Now grow the robot. The gap is 0.7 m wide, so from a radius of 0.35 m it closes and the route goes the long way round, 11.8 m instead of 6.1 m. At 0.45 m nothing fits at all.
+
+```python run autorun title="Raw grid against costmap"
+robot_radius, margin = 0.25, 0.4
+costmap = inflate(dist, robot_radius, margin)
+raw = np.where(grid, LETHAL, 0)
+
+route_raw = astar(raw, start, goal, weight=0)
+route_cost = astar(costmap, start, goal)
+
+def closest(path):
+    """Smallest gap between the robot's edge and an obstacle, measured between cell centres."""
+    return min(dist[cell] for cell in path) - robot_radius
+
+fig, axes = plt.subplots(2, 1, figsize=(8, 8))
+show(grid, None, route_raw, f"raw grid: {path_length(route_raw):.1f} m, gap {closest(route_raw):.2f} m", axes[0])
+show(grid, costmap, route_cost, f"costmap: {path_length(route_cost):.1f} m, gap {closest(route_cost):.2f} m", axes[1])
+fig.tight_layout()
+plt.show()
+```
+
+On the raw grid the gap is negative: the robot's body would be inside a shelf. On the costmap the route is a little longer and keeps clear. Try `robot_radius = 0.4`: this grid's gap is 0.8 m, so the route has to go round the end of the shelves.
+
+<Quiz
+  question="Why give cells near obstacles a cost, instead of only banning the inscribed ones?"
+  options={["It makes A* run faster", "So routes keep a margin for errors in localization and control, but can still squeeze through when they must", "Because the inscribed cells might be wrong"]}
+  answer={1}
+  feedback={["Costs don't speed A* up. If anything it explores a bit more.", null, "The inscribed cells are worked out exactly from the map. The margin is for the robot's own errors."]}
+  explain="A route that grazes the inscribed edge is legal but fragile. The cost pulls routes towards the middle of aisles when there's room, without forbidding narrow gaps when there's no other way."
+/>
+
+---
+
+## Layers of *cost*
+
+A map built yesterday doesn't know about the box someone left in the aisle this morning. So a real costmap is built from **layers**, each filled from a different source, then combined:
+
+- The **static layer** comes from the map built by SLAM. It holds walls and shelves.
+- The **obstacle layer** comes from live sensors, usually a lidar. It marks cells where the laser hits something now, and clears cells the beam passes through.
+- The **inflation layer** grows everything in the layers below by the robot's radius plus its margin, as you just did.
+
+Most robots keep two costmaps. The **global costmap** covers the whole map and is used to plan the full route. The **local costmap** is a small window, a few metres across, that moves with the robot and updates several times a second. The next lessons use it.
+
+<Quiz
+  question="A person is standing in an aisle that the map shows as empty. Which layer puts them into the costmap?"
+  options={["The static layer", "The obstacle layer", "The inflation layer"]}
+  answer={1}
+  feedback={["The static layer only knows what was there when the map was made.", null, "Inflation grows obstacles that are already marked. Something else has to mark the person first."]}
+  explain="The lidar sees the person, and the obstacle layer marks those cells. Then the inflation layer grows them, so the planner keeps its distance from the person too."
+/>
+
+<UnderTheHood title="Costmaps in ROS 2 Nav2">
+Nav2, the standard navigation software for ROS 2, builds costmaps from plugins. A typical setup lists `nav2_costmap_2d::StaticLayer`, `nav2_costmap_2d::ObstacleLayer` (or `VoxelLayer`, which tracks obstacles in 3D) and `nav2_costmap_2d::InflationLayer`. The robot's size is either `robot_radius` or a `footprint` polygon.
+
+Two inflation settings match this lesson. `inflation_radius` is how far from an obstacle the cost reaches, measured from the obstacle, so it's the robot's radius plus the margin. `cost_scaling_factor` is the k in the formula. The obstacle layer clears cells by tracing each laser beam from the sensor to where it hit: everything along the way must be free.
+
+The values are the ones you used: 254 lethal, 253 inscribed, 0 free, plus 255 for cells nobody has seen yet ("unknown").
+</UnderTheHood>
+
+<DeepDive title="Why layers?">
+Early ROS navigation kept one costmap and wrote every source into it, which made it hard to add new kinds of information. David Lu, Dave Hershberger and William Smart split it into ordered layers ("Layered costmaps for context-sensitive navigation", IROS 2014). Each layer updates only the part of the grid that changed, then they're merged in order. That made room for layers that aren't about obstacles at all: a "keep-out" layer for zones the robot must avoid, a layer that adds cost near people so the robot gives them more space, or one that prefers the right-hand side of corridors.
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A raw occupancy grid treats the robot as a point, so A* routes scrape obstacles.
+- For a round robot, **grow every obstacle by its radius** and plan for a point. That's its **configuration space**.
+- On a grid, a **distance map** says how far each cell is from an obstacle. Cells closer than the radius are **inscribed**.
+- **Inflation** adds a cost that fades with distance, so routes keep a margin when they can.
+- A **costmap** combines layers: static (the map), obstacle (live sensors) and inflation.
+
+</Recap>
+
+Next: the planner hands back a list of points, and the robot has to drive along it smoothly.

@@ -1,0 +1,277 @@
+## One robot, many *jobs*
+
+You now have every piece a mobile robot needs to cross a building on its own. A robot that does this in a warehouse or hospital is often called an **autonomous mobile robot**, or **AMR**. Its software is organised as a **navigation stack**: layers that each answer one question and pass the answer on.
+
+| Layer | Question it answers | How often | Where you met it |
+| --- | --- | --- | --- |
+| **Map** | What does the building look like? | built once, ahead of time | [Mapping](/learn/mapping/slam) |
+| **Localization** | Where am I on that map? | whenever the robot has moved a little | [Localization](/learn/localization) |
+| **Global planner** | Which route gets me to the goal? | about once a second | [Path planning](/learn/path-planning/a-star), on a costmap |
+| **Local planner** | What speed and turn rate, right now? | 10 to 20 times a second | the last two lessons |
+| **Motor control** | How much current to each wheel? | 1000 times a second or more | [Feedback control](/learn/feedback-control) |
+
+Sensors feed several layers at once. The lidar is used by localization (to match the map), by the costmaps (to mark new obstacles) and so by both planners. The wheel encoders give a smooth, fast estimate of how the robot has moved since the last localization update.
+
+The robot doesn't need to build the map every time it drives. It's usually made once with SLAM, cleaned up by a person, and saved. After that the robot only localizes on it.
+
+<Quiz
+  question="Why does the robot localize on a saved map instead of running SLAM all the time?"
+  options={["SLAM can't run on a robot", "Localizing on a fixed map is cheaper and steadier, and the planners need a map that doesn't shift under them", "The map from SLAM is always wrong"]}
+  answer={1}
+  feedback={["Many robots do run SLAM on board. It's just more work than they need day to day.", null, "A good SLAM map is very accurate. But it can still be cleaned up once and then kept fixed."]}
+  explain="A fixed map gives fixed coordinates: the goal 'loading dock 3' is in the same place every day, and routes planned on it stay valid. Things that move are handled by the obstacle layer, not by changing the map."
+/>
+
+<UnderTheHood title="Two estimates of where the robot is">
+Robots usually keep two frames for the robot's position, following ROS's standard (REP 105). **odom** is where wheel odometry says the robot is: smooth and updated fast, but it drifts. **map** is where localization says it is: correct on average, but it jumps a little with each update. Localization publishes the transform between them, map → odom, that cancels the drift so far, and odometry publishes odom → base_link. Chain them, as in [Frames & transforms](/learn/frames/chaining-frames), and you get the robot's pose on the map, smooth between updates and corrected over time. The local planner often works in the odom frame, where nothing jumps.
+</UnderTheHood>
+
+---
+
+## Who *reacts*?
+
+Here's a small warehouse with a robot at the top left and a goal at the top right, and the stack drawn underneath. Each box lights up when it does something. The blue dashed circle is the lidar's range: 3 m. The dashed orange line is the global path; the short solid one is the arc the local planner chose.
+
+<NavStack initial="person" />
+
+Pick each case in turn and read the log under the picture.
+
+- **Someone steps in.** A person appears less than 2 m in front of the robot. The local planner reacts within 0.1 s, steering for the gap below the person. At the next once-a-second re-plan, the global path bends round them too.
+- **Aisle blocked.** A pallet fills the top aisle. As soon as the lidar sees it, the global planner finds a new route through the bottom aisle, and the local planner turns the robot on the spot to follow it. The trip takes 27 s instead of 17 s.
+- **Boxed in.** A pallet ahead and a cart parked behind. There's no route at all, so the global planner fails and the **behaviour tree** starts recovery: clear the costmaps, spin, wait. During the wait someone moves the cart, the planner finds a route, and the robot carries on.
+
+<KeyIdea>
+Small surprises are handled by the *fast* layers; big ones go up the stack.
+</KeyIdea>
+
+<Quiz
+  question="A cardboard box falls into a wide aisle in front of the robot, leaving plenty of room to pass. Which layer deals with it first?"
+  options={["The map", "Localization", "The global planner", "The local planner"]}
+  answer={3}
+  feedback={["The saved map doesn't change. The box goes into the costmap's obstacle layer.", "Localization only says where the robot is. The box doesn't change that.", "It may bend its path at the next re-plan, but that's up to a second away.", null]}
+  explain="The local planner runs ten or twenty times a second on the live costmap, so within a fraction of a second its arcs that hit the box are thrown out and it steers round."
+/>
+
+---
+
+## When it's *stuck*
+
+Sometimes nothing works: no route, or the robot isn't getting anywhere. A navigation stack notices this in two ways. The global planner returns no path, or a **progress checker** sees that the robot hasn't moved far in a while. Nav2's default is to call the robot stuck if it hasn't moved 0.5 m in 10 s.
+
+Then it runs **recovery behaviours**, cheapest first, re-planning after each one:
+
+1. **Clear the costmaps.** The blockage may be a ghost: a person who has walked off but is still marked, or a reflection the lidar got wrong. Forget the obstacle layer and look again.
+2. **Spin on the spot.** The lidar may have blind spots. A turn refreshes the costmap all round.
+3. **Wait.** People and forklifts move on.
+4. **Back up a little.** Get out of a tight corner so the planner has room.
+
+If none of that works, the robot gives up on the goal and asks for help: an alert to a person, or to the fleet software that sends robots their jobs.
+
+The robot also needs to know when it has **arrived**. A **goal checker** says yes when it's close enough to the goal position and facing close enough to the goal direction. Nav2's example settings use 0.25 m and 0.25 rad (about 14°).
+
+```python setup
+import math
+
+SUCCESS, FAILURE = "SUCCESS", "FAILURE"
+
+def wrap(a):
+    """Wrap an angle in radians to [-pi, pi)."""
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+def sequence(*children):
+    """A behaviour-tree Sequence: tick the children in order. Fail as soon as one fails."""
+    def tick(state):
+        for child in children:
+            if child(state) == FAILURE:
+                return FAILURE
+        return SUCCESS
+    return tick
+```
+
+```python exercise title="goal_reached(pose, goal, xy_tol=0.25, yaw_tol=0.25)" hint="close = math.hypot(goal[0] - pose[0], goal[1] - pose[1]) <= xy_tol; facing = abs(wrap(pose[2] - goal[2])) <= yaw_tol; return close and facing."
+def goal_reached(pose, goal, xy_tol=0.25, yaw_tol=0.25):
+    # pose and goal are (x, y, theta) with theta in radians.
+    # True when the robot is within xy_tol metres of the goal AND
+    # its heading is within yaw_tol radians of the goal heading.
+    ...
+```
+
+```python tests
+assert goal_reached((2.0, 1.0, 0.0), (2.1, 1.1, 0.1)) is True, "14 cm away and 0.1 rad off: arrived"
+assert goal_reached((2.0, 1.0, 0.0), (2.3, 1.0, 0.0)) is False, "30 cm away is too far with a 0.25 m tolerance"
+assert goal_reached((2.0, 1.0, 0.0), (2.0, 1.0, 0.5)) is False, "in the right place but facing 0.5 rad off: not done yet"
+assert goal_reached((1.0, 2.0, 3.1), (1.0, 2.0, -3.1)) is True, "3.1 and -3.1 rad are only 0.08 rad apart: wrap the angle difference"
+assert goal_reached((0, 0, 0), (0.4, 0, 0), xy_tol=0.5) is True, "use the xy_tol argument"
+```
+
+```python solution
+def goal_reached(pose, goal, xy_tol=0.25, yaw_tol=0.25):
+    close = math.hypot(goal[0] - pose[0], goal[1] - pose[1]) <= xy_tol
+    facing = abs(wrap(pose[2] - goal[2])) <= yaw_tol
+    return close and facing
+```
+
+---
+
+## Decisions as a *tree*
+
+"Plan, follow, and if that fails, try these recoveries in order, and if they all fail, give up" is a lot of if-statements. Nav2 and many other robots write it as a **behaviour tree** instead: a tree of small tasks, ticked from the top.
+
+Each task returns **success** or **failure**. Two kinds of node combine them:
+
+- A **Sequence** runs its children in order and fails as soon as one fails. "Compute a path, *then* follow it."
+- A **Fallback** tries its children in order until one succeeds. "Navigate, *or else* clear the costmaps and navigate, *or else* spin and navigate…"
+
+`sequence` is in the setup. Write `fallback`.
+
+```python exercise title="fallback(*children)" hint="Mirror sequence: inside tick, loop over children; if child(state) == SUCCESS, return SUCCESS straight away. After the loop, return FAILURE."
+def fallback(*children):
+    # Return a tick function: try each child in order,
+    # succeed as soon as one succeeds, fail if they all fail.
+    def tick(state):
+        ...
+    return tick
+```
+
+```python tests
+_calls = []
+def _ok(state):
+    _calls.append("ok")
+    return SUCCESS
+def _no(state):
+    _calls.append("no")
+    return FAILURE
+assert fallback(_no, _ok)({}) == SUCCESS, "one child succeeding is enough"
+assert fallback(_no, _no)({}) == FAILURE, "if every child fails, the fallback fails"
+_calls.clear()
+fallback(_no, _ok, _no)({})
+assert _calls == ["no", "ok"], f"stop at the first success: children ticked should be ['no', 'ok'], got {_calls}"
+assert fallback()({}) == FAILURE, "with no children there's nothing that can succeed"
+```
+
+```python solution
+def fallback(*children):
+    def tick(state):
+        for child in children:
+            if child(state) == SUCCESS:
+                return SUCCESS
+        return FAILURE
+    return tick
+```
+
+Now a whole navigation tree. The `state` holds what the costmap believes is in the aisle and what's really there. Three cases: a ghost (marked, but nothing's there), a person (who moves on if you wait) and a pallet (which stays put).
+
+```python run title="A navigation behaviour tree"
+def say(state, text):
+    state["log"].append(text)
+
+def compute_path(state):
+    if state["costmap"]:
+        say(state, f"compute path: blocked by {', '.join(sorted(state['costmap']))}")
+        return FAILURE
+    say(state, "compute path: found a route")
+    return SUCCESS
+
+def follow_path(state):
+    say(state, "follow path: arrived at the goal")
+    return SUCCESS
+
+def clear_costmaps(state):
+    state["costmap"] = set(state["world"])      # forget, then the lidar marks what's really there
+    say(state, "recovery: clear the costmaps, then look again")
+    return SUCCESS
+
+def spin(state):
+    state["costmap"] = set(state["world"])
+    say(state, "recovery: spin on the spot to see all round")
+    return SUCCESS
+
+def wait(state):
+    state["world"].discard("person")            # people move on
+    state["costmap"] = set(state["world"])
+    say(state, "recovery: wait 5 s")
+    return SUCCESS
+
+navigate = sequence(compute_path, follow_path)
+tree = fallback(
+    navigate,
+    sequence(clear_costmaps, navigate),
+    sequence(spin, navigate),
+    sequence(wait, navigate),
+)
+
+for what in ["ghost", "person", "pallet"]:
+    world = set() if what == "ghost" else {what}
+    state = {"costmap": {what}, "world": world, "log": []}
+    result = tree(state)
+    print(f"--- in the aisle: {what} ---")
+    for line in state["log"]:
+        print("  ", line)
+    print("   result:", result, "" if result == SUCCESS else "-> stop and ask for help")
+```
+
+<UnderTheHood title="Running, and ticking many times a second">
+Real behaviour-tree nodes have a third answer, **running**: "I've started and I'm not done yet". Following a path takes a minute, so the tree is ticked again and again, ten or more times a second, and nodes that are still running are ticked again. That lets the tree interrupt itself: Nav2's default tree wraps "compute path" in a node that only lets it run once a second, so it re-plans while the path is being followed. A **ReactiveSequence** re-checks its earlier children on every tick, so a condition like "battery above 20%" can stop the trip halfway. Nav2 writes its trees in XML and runs them with the BehaviorTree.CPP library, so you can change the robot's decision-making without recompiling anything.
+</UnderTheHood>
+
+---
+
+## Real *robots*
+
+The same stack, adapted, runs in very different machines.
+
+**Warehouse robots** that carry shelves to pickers, like Amazon's drive units, often don't need lidar SLAM at all. The floor carries a grid of printed markers, and a camera underneath reads each one as the robot drives over it: perfect localization on a known grid. The hard part is the fleet. A central system plans routes for hundreds of robots at once and reserves grid cells so that two robots never need the same cell at the same moment.
+
+**Robot vacuums** localize with a spinning lidar on top, or with a camera pointed at the ceiling and walls, and build their map with SLAM as they clean. Their planner has a different goal: not "reach this point" but "pass over every bit of free floor", called **coverage planning**. A common pattern is back-and-forth lanes, like mowing a lawn. They still use the same costmaps, local avoidance and recovery behaviours (a vacuum stuck under a sofa is running its recovery list), and a point-to-point plan to get home to the dock.
+
+**Delivery robots** in hospitals, hotels and offices are closest to this chapter: a lidar map, particle-filter localization, a global planner and a local planner. Many ride lifts and open doors, which the behaviour tree handles as extra steps.
+
+<Quiz
+  question="What is a robot vacuum's main planning problem, compared with a delivery robot's?"
+  options={["It's the same: shortest path to a goal", "Covering every reachable bit of floor, not reaching one point", "Avoiding people, which delivery robots don't need to do"]}
+  answer={1}
+  feedback={["It plans shortest paths too, to get home to the dock. But its main job is different.", null, "Both avoid people and furniture with the same kinds of local planner."]}
+  explain="A vacuum needs to sweep the whole floor, so it plans a coverage pattern over the map. A delivery robot needs one good route from here to there."
+/>
+
+---
+
+## The real thing: *Nav2*
+
+Most robots built on ROS 2 use **Nav2**, an open-source navigation stack. It's a set of programs ("servers") that match this chapter almost one to one:
+
+- **map_server** loads the saved map; **AMCL** localizes on it with a particle filter (Adaptive Monte Carlo Localization), or **SLAM Toolbox** builds and updates the map.
+- **planner_server** runs a global planner on the global costmap: NavFn (Dijkstra or A*), Smac Planner (including Hybrid-A* for car-like robots) or Theta*.
+- **controller_server** runs a local planner on the local costmap, by default 20 times a second: DWB, Regulated Pure Pursuit, MPPI and others.
+- **behavior_server** holds the recovery behaviours: spin, back up, drive on a heading, wait.
+- **bt_navigator** runs the behaviour tree that calls all the others.
+
+Each planner, controller, costmap layer and behaviour is a **plugin**, picked in a settings file. Swapping DWB for Regulated Pure Pursuit is a one-line change.
+
+<Quiz
+  question="In Nav2, which server would you change to make the robot follow paths with pure pursuit instead of DWA?"
+  options={["planner_server", "controller_server", "behavior_server", "bt_navigator"]}
+  answer={1}
+  feedback={["The planner server makes the global route. Pure pursuit follows it.", null, "The behaviour server holds recoveries like spin and back up.", "The navigator runs the tree. It calls whatever controller is configured."]}
+  explain="Pure pursuit and DWA are both local planners, which Nav2 calls controllers. You pick one as the controller server's plugin."
+/>
+
+<DeepDive title="Further reading">
+Nav2 is described in Macenski, Martín, White and Ginés Clavero, "The Marathon 2: A Navigation System" (IROS 2020), named after a test in which robots drove marathon distances through a university building full of people. SLAM Toolbox is described in Macenski and Jambrecic, "SLAM Toolbox: SLAM for the dynamic world" (Journal of Open Source Software, 2021). For behaviour trees in robotics, see Colledanchise and Ögren, *Behavior Trees in Robotics and AI* (2018). The original ROS navigation stack, which Nav2 replaced, came out of Willow Garage's work on its PR2 robot around 2010 (Marder-Eppstein et al., "The Office Marathon", ICRA 2010).
+</DeepDive>
+
+---
+
+## The *recap*
+
+<Recap>
+
+- A **navigation stack** splits the job into layers: map, localization, global planner, local planner, motor control.
+- Each layer runs at its own rate: the map is fixed, the global plan updates about once a second, the local planner 10 to 20 times a second, the motors much faster.
+- Small surprises are handled by the **local planner**; blocked routes by the **global planner**; dead ends by **recovery behaviours**.
+- A **behaviour tree** of sequences and fallbacks decides what to do next, including when to give up.
+- In ROS 2, **Nav2** implements this stack with swappable plugins.
+
+</Recap>
+
+Next: the project. You'll put it all together and deliver a parcel across a warehouse.

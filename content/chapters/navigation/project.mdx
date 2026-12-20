@@ -1,0 +1,492 @@
+## Project: Deliver across the *warehouse*
+
+<Brief
+  goal="Build the navigation stack of a warehouse robot in Python and deliver a parcel from the charging dock to the packing station, re-planning round a surprise."
+  time="35 min"
+  skills={["Costmaps", "A* on a costmap", "Path smoothing", "Pure pursuit", "Re-planning"]}
+>
+
+A delivery robot, 0.5 m across, waits at its charging dock in a 10 m × 5 m warehouse with three shelving racks. Its job: carry a parcel to the packing station in the top right corner. Partway along the bottom aisle, someone drops a stack of boxes right in its way. You'll build the costmap, plan, smooth the route, follow it, spot the boxes and re-plan, then report how the trip went.
+
+</Brief>
+
+To keep the project focused on navigation, the robot knows its pose exactly. A real robot would get it from a particle filter like the one in [Localization](/learn/localization), give or take a few centimetres, and the inflation margin is there partly to absorb that error.
+
+The setup gives you the map as an occupancy grid (`GRID`, 20 cm cells, `True` where occupied), a working `astar(cost, start, goal)` that searches a costmap between two `(row, col)` cells, and helpers: `to_cell(x, y)` and `to_xy(row, col)` to convert between metres and cells, `line_cost`, `densify`, `run_mission` (the simulator) and `show` (the plotter). The cells share memory like a notebook: run them in order.
+
+```python setup
+import math
+import heapq
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+CELL = 0.2                       # metres per cell
+WIDTH, HEIGHT = 10.0, 5.0        # the warehouse, in metres
+ROBOT_R = 0.25                   # the robot's radius, m
+MARGIN = 0.45                    # inflation margin beyond the radius, m
+LETHAL, INSCRIBED = 254, 253
+
+# Shelving racks as rectangles (x0, y0, x1, y1), in metres. The outer walls are added too.
+RACKS = [
+    (1.2, 1.6, 8.0, 2.0),
+    (1.2, 3.0, 5.6, 3.4),
+    (6.4, 3.0, 8.6, 3.4),
+]
+WALLS = [(0, 0, WIDTH, CELL), (0, HEIGHT - CELL, WIDTH, HEIGHT), (0, 0, CELL, HEIGHT), (WIDTH - CELL, 0, WIDTH, HEIGHT)]
+START = (2.1, 0.9, 0.0)          # the robot's pose (x, y, theta) at the charging dock
+GOAL = (9.1, 4.1)                # the packing station
+BOXES = (5.1, 0.9, 0.4)          # (x, y, radius): a stack of boxes that gets dropped in the aisle
+SENSOR_RANGE = 2.5               # m
+
+def to_cell(x, y):
+    """World (x, y) in metres to grid (row, col). Row 0 is the top of the map."""
+    return int((HEIGHT - y) / CELL), int(x / CELL)
+
+def to_xy(r, c):
+    """Grid (row, col) to the world (x, y) of the cell's centre."""
+    return (c + 0.5) * CELL, HEIGHT - (r + 0.5) * CELL
+
+def rasterise(rects, circles=()):
+    """An occupancy grid: True where a cell's centre is inside a rectangle or circle."""
+    rows, cols = round(HEIGHT / CELL), round(WIDTH / CELL)
+    rr, cc = np.indices((rows, cols))
+    xs, ys = (cc + 0.5) * CELL, HEIGHT - (rr + 0.5) * CELL
+    grid = np.zeros((rows, cols), dtype=bool)
+    for x0, y0, x1, y1 in rects:
+        grid |= (xs > x0) & (xs < x1) & (ys > y0) & (ys < y1)
+    for x, y, r in circles:
+        grid |= np.hypot(xs - x, ys - y) < r
+    return grid
+
+GRID = rasterise(RACKS + WALLS)
+
+def astar(cost, start, goal, weight=3.0):
+    """A* on a costmap, 8 neighbours. Cells costing 253 or more are off-limits; each move
+    costs its length x (1 + weight x cost / 252). start and goal are (row, col).
+    Returns the list of (row, col) cells, or None if there's no route."""
+    blocked = cost >= INSCRIBED
+    if blocked[start] or blocked[goal]:
+        return None
+    n_rows, n_cols = cost.shape
+    def h(a):
+        dr, dc = abs(a[0] - goal[0]), abs(a[1] - goal[1])
+        return max(dr, dc) + (math.sqrt(2) - 1) * min(dr, dc)
+    best, parent, done = {start: 0.0}, {start: None}, set()
+    frontier = [(h(start), start)]
+    while frontier:
+        _, cell = heapq.heappop(frontier)
+        if cell in done:
+            continue
+        done.add(cell)
+        if cell == goal:
+            path = [cell]
+            while parent[path[-1]] is not None:
+                path.append(parent[path[-1]])
+            return path[::-1]
+        r, c = cell
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                nr, nc = r + dr, c + dc
+                if (dr == 0 and dc == 0) or not (0 <= nr < n_rows and 0 <= nc < n_cols) or blocked[nr, nc]:
+                    continue
+                if dr and dc and (blocked[r, nc] or blocked[nr, c]):
+                    continue
+                new = best[cell] + math.hypot(dr, dc) * (1 + weight * cost[nr, nc] / 252)
+                if new < best.get((nr, nc), math.inf):
+                    best[(nr, nc)], parent[(nr, nc)] = new, cell
+                    heapq.heappush(frontier, (new + h((nr, nc)), (nr, nc)))
+    return None
+
+def line_cost(a, b, costmap):
+    """The highest cost of any cell the straight line from a to b passes over."""
+    n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05) + 1)
+    worst = 0
+    for s in np.linspace(0, 1, n):
+        r, c = to_cell(a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s)
+        worst = max(worst, int(costmap[r, c]))
+    return worst
+
+def densify(points, spacing=0.05):
+    """Points every `spacing` metres along straight lines between waypoints, as an (N, 2) array."""
+    out = [points[0]]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / spacing))
+        out += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(1, n + 1)]
+    return np.array(out)
+
+def true_gap(x, y, boxes_there):
+    """Real distance from (x, y) to the nearest rack, wall or (if present) the boxes."""
+    d = math.inf
+    for x0, y0, x1, y1 in RACKS + WALLS:
+        d = min(d, math.hypot(max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1)))
+    if boxes_there:
+        d = min(d, math.hypot(x - BOXES[0], y - BOXES[1]) - BOXES[2])
+    return d
+
+def _alpha(pose, path, lookahead):
+    x, y, theta = pose
+    d = np.hypot(path[:, 0] - x, path[:, 1] - y)
+    i = int(np.argmin(d))
+    ahead = np.nonzero(d[i:] >= lookahead)[0]
+    px, py = path[i + ahead[0]] if len(ahead) else path[-1]
+    return math.atan2(math.sin(math.atan2(py - y, px - x) - theta), math.cos(math.atan2(py - y, px - x) - theta)), i
+
+def run_mission(surprise=True, lookahead=0.6, v=0.5, dt=0.05, max_time=90):
+    """The whole delivery, using your make_costmap, plan, shortcut, pure_pursuit and blocked.
+    The robot's pose is known exactly (no localization). Returns a dict with the log
+    (rows of t, x, y, clearance), whether it arrived, the routes and the number of re-plans."""
+    grid = GRID.copy()
+    costmap = make_costmap(grid, ROBOT_R, MARGIN)
+    route = plan(costmap, START[:2], GOAL)
+    path = densify(shortcut(route, costmap))
+    routes = [path]
+    x, y, theta = START
+    boxes_there = seen = False
+    replans, omega, turning = 0, 0.0, False
+    log = []
+    for k in range(int(max_time / dt)):
+        t = k * dt
+        if surprise and not boxes_there and x > 2.8:
+            boxes_there = True                                   # someone drops the boxes
+        if boxes_there and not seen and math.hypot(x - BOXES[0], y - BOXES[1]) - BOXES[2] < SENSOR_RANGE:
+            seen = True                                          # the lidar sees them
+            i = int(np.argmin(np.hypot(path[:, 0] - x, path[:, 1] - y)))
+            if blocked(path, i, BOXES, ROBOT_R + 0.1):
+                grid = grid | rasterise([], [BOXES])
+                costmap = make_costmap(grid, ROBOT_R, MARGIN)
+                route = plan(costmap, (x, y), GOAL)
+                path = densify(shortcut(route, costmap))
+                routes.append(path)
+                replans += 1
+        if k % 2 == 0:                                           # the controller runs at 10 Hz
+            alpha, _ = _alpha((x, y, theta), path, lookahead)
+            if abs(alpha) > math.pi / 2 or (turning and abs(alpha) > 0.2):
+                turning, speed, omega = True, 0.0, math.copysign(1.0, alpha)   # path behind: turn on the spot
+            else:
+                turning, speed = False, v
+                omega = max(-1.5, min(1.5, pure_pursuit((x, y, theta), path, lookahead, v)))
+        x += speed * math.cos(theta) * dt
+        y += speed * math.sin(theta) * dt
+        theta += omega * dt
+        log.append((t + dt, x, y, true_gap(x, y, boxes_there) - ROBOT_R))
+        if math.hypot(GOAL[0] - x, GOAL[1] - y) < 0.15:
+            break
+    log = np.array(log)
+    return {"log": log, "arrived": math.hypot(GOAL[0] - x, GOAL[1] - y) < 0.15,
+            "routes": routes, "replans": replans, "boxes": boxes_there}
+
+def _tint(colour, amount):
+    bg = np.array(to_rgb(plt.rcParams["axes.facecolor"]))
+    return amount * np.array(to_rgb(colour)) + (1 - amount) * bg
+
+def show(costmap=None, routes=(), trail=None, boxes=False, title=""):
+    """Draw the warehouse (cost shaded crimson), some routes (orange) and the robot's trail (ink)."""
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    ink = plt.rcParams["text.color"]
+    fig, ax = plt.subplots(figsize=(9, 4.8))
+    img = np.zeros(GRID.shape + (3,))
+    img[:] = _tint(cycle[1], 0.0)
+    if costmap is not None:
+        for r, c in zip(*np.nonzero(costmap)):
+            img[r, c] = _tint(cycle[1], 0.4 if costmap[r, c] >= INSCRIBED else 0.05 + 0.25 * costmap[r, c] / 252)
+    img[GRID] = _tint(ink, 0.5)
+    ax.imshow(img, interpolation="nearest", extent=(0, WIDTH, 0, HEIGHT))
+    if boxes:
+        ax.add_patch(plt.Circle(BOXES[:2], BOXES[2], color=ink, alpha=0.5))
+    for k, route in enumerate(routes):
+        route = np.asarray(route)
+        ax.plot(route[:, 0], route[:, 1], color=cycle[2], linewidth=2, alpha=0.45 if k < len(routes) - 1 else 1,
+                linestyle="--" if k < len(routes) - 1 else "-")
+    if trail is not None:
+        ax.plot(trail[:, 0], trail[:, 1], color=ink, linewidth=1.5)
+    ax.plot(START[0], START[1], "o", color=ink, markersize=9)
+    ax.plot(GOAL[0], GOAL[1], "*", color=cycle[0], markersize=15)
+    ax.grid(False)
+    ax.set_title(title)
+    return ax
+```
+
+---
+
+<Milestone n={1} title="Inflate the map" />
+
+Turn the occupancy grid into a costmap, as in [Costmaps](/learn/navigation/costmaps): measure each cell's distance to the nearest occupied cell (between cell centres), then price it. 254 on obstacles, 253 within the robot's radius, $252 \times e^{-k(d - r)}$ (at least 1) out to the radius plus the margin, and 0 beyond.
+
+```python exercise title="make_costmap(grid, robot_radius, margin, k=4.0)" hint="occ_r, occ_c = np.nonzero(grid); rr, cc = np.indices(grid.shape); dist = np.hypot(rr[..., None] - occ_r, cc[..., None] - occ_c).min(axis=2) * CELL. Then the np.where steps from the lesson, and LETHAL where grid is True. Return cost.astype(int)."
+def make_costmap(grid, robot_radius, margin, k=4.0):
+    # return an int array the shape of grid, with costs 0..254
+    ...
+```
+
+```python tests
+_cm = make_costmap(GRID, ROBOT_R, MARGIN)
+assert _cm.shape == GRID.shape, "the costmap should have one cost per grid cell"
+assert np.all(_cm[GRID] == LETHAL), "every occupied cell should cost 254 (lethal)"
+assert _cm[to_cell(2.1, 0.3)] == INSCRIBED, "a cell 0.2 m from the bottom wall is inside the robot's radius: 253"
+assert _cm[to_cell(2.1, 0.5)] == round(252 * math.exp(-4 * 0.15)), f"0.4 m from the wall the cost should be 138, got {_cm[to_cell(2.1, 0.5)]}"
+assert _cm[to_cell(2.1, 0.9)] == 0, "the middle of the bottom aisle is 0.8 m from everything: free (0)"
+assert make_costmap(GRID, ROBOT_R, 0.0)[to_cell(2.1, 0.5)] == 0, "with no margin, cells beyond the radius are free"
+```
+
+```python solution
+def make_costmap(grid, robot_radius, margin, k=4.0):
+    occ_r, occ_c = np.nonzero(grid)
+    rr, cc = np.indices(grid.shape)
+    dist = np.hypot(rr[..., None] - occ_r, cc[..., None] - occ_c).min(axis=2) * CELL
+    cost = np.round(252 * np.exp(-k * (dist - robot_radius)))
+    cost = np.where(dist > robot_radius + margin, 0, np.maximum(cost, 1))
+    cost = np.where(dist <= robot_radius, INSCRIBED, cost)
+    cost = np.where(grid, LETHAL, cost)
+    return cost.astype(int)
+```
+
+```python run title="The warehouse as a costmap"
+costmap = make_costmap(GRID, ROBOT_R, MARGIN)
+print(f"{GRID.shape[0]} x {GRID.shape[1]} cells; {np.sum(costmap >= INSCRIBED)} are off-limits for the robot's centre")
+show(costmap, title="Costmap: robot radius 0.25 m, margin 0.45 m")
+plt.show()
+```
+
+---
+
+<Milestone n={2} title="Plan a route" />
+
+`astar` works in cells; the robot works in metres. Write `plan`: convert the start and goal to cells, run `astar` on the costmap, and convert the cells it returns back to points in metres. If there's no route, return `None`.
+
+```python exercise title="plan(costmap, start, goal)" hint="cells = astar(costmap, to_cell(*start), to_cell(*goal)). If cells is None, return None. Otherwise return [to_xy(r, c) for r, c in cells]."
+def plan(costmap, start, goal):
+    # start and goal are (x, y) in metres. Return a list of (x, y) points, or None.
+    ...
+```
+
+```python tests
+_cm = make_costmap(GRID, ROBOT_R, MARGIN)
+_route = plan(_cm, START[:2], GOAL)
+assert _route is not None, "there is a route from the dock to the packing station"
+assert np.allclose(_route[0], (2.1, 0.9)) and np.allclose(_route[-1], (9.1, 4.1)), "the route should run from the start cell's centre to the goal cell's centre, in metres"
+assert all(_cm[to_cell(x, y)] < INSCRIBED for x, y in _route), "every point of the route must be in a cell the robot's centre is allowed in"
+assert all(math.hypot(b[0] - a[0], b[1] - a[1]) < 0.3 for a, b in zip(_route, _route[1:])), "neighbouring points should be neighbouring cells (at most 0.28 m apart)"
+assert plan(_cm, START[:2], (4.0, 1.8)) is None, "a goal inside a rack has no route: return None"
+```
+
+```python solution
+def plan(costmap, start, goal):
+    cells = astar(costmap, to_cell(*start), to_cell(*goal))
+    if cells is None:
+        return None
+    return [to_xy(r, c) for r, c in cells]
+```
+
+```python run title="The planned route"
+route = plan(costmap, START[:2], GOAL)
+length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(route, route[1:]))
+print(f"{len(route)} cells, {length:.1f} m")
+show(costmap, [route], title="A* on the costmap")
+plt.show()
+```
+
+---
+
+<Milestone n={3} title="From cells to waypoints" />
+
+The route is a chain of neighbouring cells, with a little staircase wherever it runs at an angle. A robot following it would wobble. Most of those points aren't needed: if the straight line from one point to a much later one stays in cheap cells, you can skip everything in between.
+
+Write `shortcut`. Start at the first point. Look for the **furthest** later point you can reach in a straight line whose `line_cost` is below `limit`, jump there, and repeat until you reach the end. If not even the next point passes (in a narrow spot every cell is costly), take the next point anyway.
+
+```python exercise title="shortcut(points, costmap, limit=100)" hint="out = [points[0]]; i = 0. While i < len(points) - 1: set j = i + 1, then for k from len(points) - 1 down to i + 2, if line_cost(points[i], points[k], costmap) < limit: j = k and break. Append points[j]; i = j."
+def shortcut(points, costmap, limit=100):
+    # return a shorter list of waypoints from the same start to the same end
+    ...
+```
+
+```python tests
+_cm = make_costmap(GRID, ROBOT_R, MARGIN)
+_line = [(2.1 + 0.2 * k, 0.9) for k in range(20)]
+assert len(shortcut(_line, _cm)) == 2, "points in a straight line down the middle of an aisle should shrink to the two ends"
+_route = plan(_cm, START[:2], GOAL)
+_w = shortcut(_route, _cm)
+assert _w[0] == _route[0] and _w[-1] == _route[-1], "keep the same start and end"
+assert len(_w) < len(_route) / 4, f"the route has {len(_route)} points; the waypoints should be far fewer, got {len(_w)}"
+assert all(line_cost(a, b, _cm) < 100 for a, b in zip(_w, _w[1:])), "every straight leg should stay in cells cheaper than the limit"
+assert all(p in _route for p in _w), "waypoints should be points from the original route"
+```
+
+```python solution
+def shortcut(points, costmap, limit=100):
+    out = [points[0]]
+    i = 0
+    while i < len(points) - 1:
+        j = i + 1
+        for k in range(len(points) - 1, i + 1, -1):
+            if line_cost(points[i], points[k], costmap) < limit:
+                j = k
+                break
+        out.append(points[j])
+        i = j
+    return out
+```
+
+```python run title="Waypoints"
+waypoints = shortcut(route, costmap)
+print("waypoints:", [(round(x, 1), round(y, 1)) for x, y in waypoints])
+show(costmap, [route, waypoints], title=f"{len(route)} cells become {len(waypoints)} waypoints")
+plt.show()
+```
+
+The limit of 100 keeps every straight leg about 0.23 m or more beyond the inscribed zone: $252\,e^{-4\,(d - r)} < 100$ when $d - r > 0.23$ m. A lower limit keeps the legs further from the racks, at the price of more waypoints.
+
+---
+
+<Milestone n={4} title="Follow it with pure pursuit" />
+
+Now drive. `densify` turns the waypoints into a point every 5 cm, and the simulator calls your `pure_pursuit` ten times a second, as in [Following a path](/learn/navigation/path-following). One rule is built into the simulator: if the lookahead point is behind the robot, it turns on the spot first, as Nav2's Regulated Pure Pursuit does.
+
+```python exercise title="pure_pursuit(pose, path, lookahead, v)" hint="d = np.hypot(path[:, 0] - x, path[:, 1] - y); i = int(np.argmin(d)); the lookahead point is the first point from i on with d >= lookahead, or path[-1]. alpha = math.atan2(py - y, px - x) - theta; L = math.hypot(px - x, py - y); return v * 2 * math.sin(alpha) / L (0.0 if L is 0)."
+def pure_pursuit(pose, path, lookahead, v):
+    # pose is (x, y, theta); path is an (N, 2) array. Return omega in rad/s.
+    ...
+```
+
+```python tests
+_line = densify([(0.0, 0.0), (5.0, 0.0)])
+assert abs(pure_pursuit((1.0, 0.0, 0.0), _line, 1.0, 0.5)) < 1e-9, "on the path, facing along it: omega = 0"
+_w = pure_pursuit((1.0, 0.5, 0.0), _line, 1.0, 0.5)
+assert abs(_w + 0.4717) < 1e-3, f"0.5 m left of a straight path, L = 1 m, v = 0.5 m/s: expected about -0.472 rad/s, got {_w:.4f}"
+assert abs(pure_pursuit((4.8, 0.2, 0.0), _line, 1.0, 0.5)) > 0, "near the end, chase the last point"
+```
+
+```python solution
+def pure_pursuit(pose, path, lookahead, v):
+    x, y, theta = pose
+    d = np.hypot(path[:, 0] - x, path[:, 1] - y)
+    i = int(np.argmin(d))
+    ahead = np.nonzero(d[i:] >= lookahead)[0]
+    px, py = path[i + ahead[0]] if len(ahead) else path[-1]
+    alpha = math.atan2(py - y, px - x) - theta
+    L = math.hypot(px - x, py - y)
+    if L < 1e-9:
+        return 0.0
+    return v * 2 * math.sin(alpha) / L
+```
+
+```python run title="A clear run"
+calm = run_mission(surprise=False)
+t, x, y, clear = calm["log"].T
+print(f"arrived: {calm['arrived']}, after {t[-1]:.1f} s; closest pass {clear.min():.2f} m")
+show(costmap, calm["routes"], calm["log"][:, 1:3], title="Dock to packing station, nothing in the way")
+plt.show()
+```
+
+---
+
+<Milestone n={5} title="Something in the way" />
+
+Now the boxes. When the robot passes x = 2.8 m, a stack of boxes 0.8 m across lands in the bottom aisle at (5.1, 0.9), and the lidar sees it. The simulator asks your `blocked` function whether they're in the way.
+
+Check the next stretch of the path, `horizon` metres from the robot's nearest point `i` (the path has a point every 5 cm). It's blocked if any of those points comes within the obstacle's radius plus `clearance` of the obstacle's centre. If it is, the simulator adds the boxes to the map, rebuilds the costmap with your `make_costmap`, and re-plans from where the robot is with your `plan` and `shortcut`.
+
+```python exercise title="blocked(path, i, obstacle, clearance, horizon=2.5)" hint="ox, oy, r = obstacle; ahead = path[i : i + int(horizon / 0.05) + 1]; return bool(np.any(np.hypot(ahead[:, 0] - ox, ahead[:, 1] - oy) < r + clearance))."
+def blocked(path, i, obstacle, clearance, horizon=2.5):
+    # obstacle is (x, y, radius). Return True if the path ahead passes too close.
+    ...
+```
+
+```python tests
+_line = densify([(0.0, 0.0), (6.0, 0.0)])
+assert blocked(_line, 0, (1.5, 0.0, 0.3), 0.35) is True, "an obstacle sitting on the path 1.5 m ahead blocks it"
+assert blocked(_line, 0, (1.5, 0.8, 0.3), 0.35) is False, "0.8 m to the side is more than 0.3 + 0.35 m away: not blocked"
+assert blocked(_line, 0, (4.0, 0.0, 0.3), 0.35) is False, "4 m ahead is beyond the 2.5 m horizon: not yet"
+assert blocked(_line, 60, (1.0, 0.0, 0.3), 0.35) is False, "an obstacle behind the robot (point 60 is at x = 3 m) isn't in the way"
+assert blocked(_line, 0, (4.0, 0.0, 0.3), 0.35, horizon=4.0) is True, "use the horizon argument"
+```
+
+```python solution
+def blocked(path, i, obstacle, clearance, horizon=2.5):
+    ox, oy, r = obstacle
+    ahead = path[i:i + int(horizon / 0.05) + 1]
+    return bool(np.any(np.hypot(ahead[:, 0] - ox, ahead[:, 1] - oy) < r + clearance))
+```
+
+```python run title="The boxes drop"
+mission = run_mission(surprise=True)
+t, x, y, clear = mission["log"].T
+print(f"re-planned {mission['replans']} time(s); arrived: {mission['arrived']}, after {t[-1]:.1f} s")
+show(costmap, mission["routes"], mission["log"][:, 1:3], boxes=True,
+     title="The first route (dashed) is blocked; the robot turns and takes the long way")
+plt.show()
+```
+
+The robot turns on the spot, goes back past the dock, up the gap at the west end of the racks and along the top aisle. A detour, but a safe one.
+
+---
+
+<Milestone n={6} title="Deliver and report" />
+
+A fleet manager wants three numbers from every trip: how long it took, how far the robot drove, and how close it came to hitting anything. The log has one row per time step: `t, x, y, clearance`, where clearance is the real gap between the robot's edge and the nearest rack, wall or box.
+
+```python exercise title="report(log)" hint="t, x, y, clear = log[:, 0], log[:, 1], log[:, 2], log[:, 3]. time = t[-1]; distance = np.sum(np.hypot(np.diff(x), np.diff(y))); closest = clear.min(). Return them in a dict, as floats."
+def report(log):
+    # return {"time": seconds, "distance": metres driven, "closest": smallest clearance in metres}
+    ...
+```
+
+```python tests
+_log = np.array([[0.0, 0.0, 0.0, 0.5], [1.0, 3.0, 0.0, 0.2], [2.0, 3.0, 4.0, 0.4]])
+_r = report(_log)
+assert abs(_r["time"] - 2.0) < 1e-9, "time is the last timestamp"
+assert abs(_r["distance"] - 7.0) < 1e-9, "distance adds up the steps: 3 m then 4 m"
+assert abs(_r["closest"] - 0.2) < 1e-9, "closest is the smallest clearance"
+_m = run_mission(surprise=True)
+assert _m["arrived"], "the robot should reach the packing station"
+assert _m["replans"] == 1, "the robot should re-plan once, when it sees the boxes"
+assert report(_m["log"])["closest"] > 0, "the robot must never touch a rack, a wall or the boxes"
+```
+
+```python solution
+def report(log):
+    t, x, y, clear = log[:, 0], log[:, 1], log[:, 2], log[:, 3]
+    return {
+        "time": float(t[-1]),
+        "distance": float(np.sum(np.hypot(np.diff(x), np.diff(y)))),
+        "closest": float(clear.min()),
+    }
+```
+
+```python run title="Trip report"
+for name, result in [("clear run", run_mission(surprise=False)), ("with the boxes", run_mission(surprise=True))]:
+    r = report(result["log"])
+    status = "delivered" if result["arrived"] else "FAILED"
+    print(f"{name:15s} {status}: {r['time']:5.1f} s, {r['distance']:5.1f} m, closest pass {r['closest'] * 100:3.0f} cm")
+```
+
+The detour costs about 12 s and 4 m, and the robot never comes closer than 17 cm to anything.
+
+---
+
+## You built a *navigation stack*
+
+You took a map and a goal and produced a robot that delivers on its own, safely, even when the world changes under it.
+
+<Recap>
+
+- `make_costmap` grows the racks by the robot's radius and adds a margin: the **costmap**.
+- `plan` runs **A\*** on the costmap and converts cells to metres.
+- `shortcut` turns a staircase of cells into a few straight legs that stay in cheap cells.
+- `pure_pursuit` turns the legs into turn rates, ten times a second.
+- `blocked` notices when new obstacles cut the path, and the stack **re-plans** round them.
+- `report` measures the trip: time, distance and the closest pass.
+
+</Recap>
+
+<Stretch>
+
+- Change `lookahead` in `run_mission(surprise=True, lookahead=...)`. Which values still deliver without touching anything? What happens to the closest pass at the corners?
+- Lower `MARGIN` to 0.1 and re-run. The routes get shorter. Is the closest pass still safe?
+- Drive faster with `run_mission(surprise=True, v=1.0)`. The simulated motors change speed instantly. Why would a real robot be in more danger at that speed?
+- Redefine `shortcut` with a stricter default limit, say 50. How do the number of waypoints and the closest pass change?
+- Replace pure pursuit with a small DWA local planner from [Dodging obstacles](/learn/navigation/local-planning) that uses the costmap for clearance.
+
+</Stretch>
+
+Next chapter: the robot zoo begins. Wheels come in many kinds, and they change how a robot can move.
