@@ -30,6 +30,8 @@ npm run build
 
 ## Deploying to Vercel
 
+The full step-by-step guide, with checks and troubleshooting, is in **[DEPLOYING.md](DEPLOYING.md)**. In short:
+
 1. **Import the repo** in Vercel. The build command is picked up from `vercel-build`: it runs database migrations, then `next build`.
 2. **Add a database.** Vercel → Storage → add **Neon** (Postgres) from the Marketplace and connect it to the project. That sets `DATABASE_URL`. Any Postgres works; use the pooled connection string.
 3. **Set environment variables** (Production, and Preview if you want previews to work):
